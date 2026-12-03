@@ -3,11 +3,13 @@ package com.features.courseramanager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.IBinder;
 import android.provider.DocumentsContract;
 
@@ -19,16 +21,29 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
 
 public class DownloadService extends Service {
     public static final String ACTION_PROGRESS = "com.features.courseramanager.PROGRESS";
+    public static final String ACTION_STOP = "com.features.courseramanager.STOP_DOWNLOAD";
+
     public static final String EXTRA_STATUS = "status";
+    public static final String EXTRA_DETAIL = "detail";
+    public static final String EXTRA_PERCENT = "percent";
     public static final String EXTRA_DONE = "done";
     public static final String EXTRA_SUCCESS = "success";
     public static final String EXTRA_SUMMARY = "summary";
 
     private static final String CHANNEL = "course_downloads";
     private static final int NOTIFICATION_ID = 41;
+
+    private volatile boolean cancelRequested = false;
+    private volatile int currentPercent = 0;
+    private volatile Thread workerThread;
+
+    private Uri destinationTree;
+    private Uri courseTarget;
 
     @Override
     public void onCreate() {
@@ -38,6 +53,23 @@ public class DownloadService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            cancelRequested = true;
+            update(
+                    currentPercent,
+                    "Stopping download…",
+                    "Finishing the current network/storage operation safely."
+            );
+            return START_NOT_STICKY;
+        }
+
+        if (workerThread != null && workerThread.isAlive()) {
+            return START_NOT_STICKY;
+        }
+
+        cancelRequested = false;
+        currentPercent = 0;
+
         String courseUrl = intent.getStringExtra("course_url");
         String cookies = intent.getStringExtra("cookies");
         String destinationUri = intent.getStringExtra("destination_uri");
@@ -45,63 +77,107 @@ public class DownloadService extends Service {
         boolean fallbackArabic = intent.getBooleanExtra("fallback_arabic", true);
         boolean scanPdfs = intent.getBooleanExtra("scan_pdfs", true);
 
+        destinationTree = Uri.parse(destinationUri);
+
         startForeground(
                 NOTIFICATION_ID,
-                buildNotification("Preparing course…", false)
+                buildNotification("Preparing course…", 0, false)
         );
 
-        new Thread(() -> runTask(
+        workerThread = new Thread(() -> runTask(
                 courseUrl,
                 cookies,
-                destinationUri,
                 modules,
                 fallbackArabic,
                 scanPdfs
-        )).start();
+        ));
+        workerThread.start();
 
         return START_NOT_STICKY;
+    }
+
+    public class ProgressCallback {
+        public boolean isCancelled() {
+            return cancelRequested;
+        }
+
+        public void onCourseReady(String slug) throws Exception {
+            checkCancelled();
+
+            Uri root = rootDocumentUri(destinationTree);
+            Uri coursera = ensureDirectory(destinationTree, root, "Coursera");
+            courseTarget = ensureDirectory(destinationTree, coursera, slug);
+        }
+
+        public void onProgress(int percent, String status, String detail) {
+            if (cancelRequested) return;
+            update(percent, status, detail);
+        }
+
+        public void onFileComplete(String absolutePath, String relativePath) throws Exception {
+            checkCancelled();
+
+            if (courseTarget == null) {
+                throw new IllegalStateException("Destination folder is not ready.");
+            }
+
+            File source = new File(absolutePath);
+            if (!source.exists() || !source.isFile()) return;
+
+            Uri parent = courseTarget;
+            String[] parts = relativePath.replace("\\", "/").split("/");
+
+            for (int i = 0; i < parts.length - 1; i++) {
+                if (parts[i].isEmpty() || ".cache".equals(parts[i])) continue;
+                parent = ensureDirectory(destinationTree, parent, parts[i]);
+            }
+
+            copyFile(source, destinationTree, parent);
+        }
     }
 
     private void runTask(
             String courseUrl,
             String cookies,
-            String destinationUri,
             int modules,
             boolean fallbackArabic,
             boolean scanPdfs
     ) {
         File courseDir = null;
+
         try {
-            update("Connecting to Coursera…");
+            update(0, "Preparing course…", "Starting download engine");
 
             File engine = getExternalFilesDir("engine");
-            if (engine == null) throw new IllegalStateException("App storage is unavailable.");
-
-            update("Downloading videos, readings and subtitles…");
+            if (engine == null) {
+                throw new IllegalStateException("App storage is unavailable.");
+            }
 
             Python py = Python.getInstance();
             PyObject backend = py.getModule("backend");
+            ProgressCallback callback = new ProgressCallback();
+
             PyObject resultObject = backend.callAttr(
                     "run_download",
                     courseUrl,
                     modules,
                     cookies,
                     engine.getAbsolutePath(),
+                    callback,
                     fallbackArabic,
                     scanPdfs
             );
 
+            checkCancelled();
+
             JSONObject result = new JSONObject(resultObject.toString());
-            String slug = result.getString("slug");
             courseDir = new File(result.getString("course_dir"));
 
-            update("Saving course to your selected folder…");
+            // Catch generated support files which aren't normal HTTP download tasks.
+            update(95, "Finalizing files…", "Checking course folder");
+            syncDirectory(courseDir, courseTarget);
 
-            Uri tree = Uri.parse(destinationUri);
-            Uri root = rootDocumentUri(tree);
-            Uri coursera = ensureDirectory(tree, root, "Coursera");
-            Uri courseTarget = ensureDirectory(tree, coursera, slug);
-            copyDirectory(courseDir, tree, courseTarget);
+            checkCancelled();
 
             String summary =
                     result.optInt("videos") + " videos · " +
@@ -109,43 +185,77 @@ public class DownloadService extends Service {
                     result.optInt("arabic_srt") + " AR · " +
                     result.optInt("pdfs") + " PDFs";
 
-            if (courseDir.exists()) deleteRecursively(courseDir);
+            if (courseDir.exists()) {
+                deleteRecursively(courseDir);
+            }
 
-            complete(true, "Download complete", summary);
+            complete(true, "Download complete", summary, 100);
 
         } catch (Exception e) {
-            String message = e.getMessage();
-            if (message == null || message.trim().isEmpty()) {
-                message = e.getClass().getSimpleName();
+            if (cancelRequested) {
+                complete(
+                        false,
+                        "Download stopped",
+                        "Downloaded files already saved will remain. Start again to continue.",
+                        currentPercent
+                );
+            } else {
+                String message = e.getMessage();
+                if (message == null || message.trim().isEmpty()) {
+                    message = e.getClass().getSimpleName();
+                }
+                complete(false, "Download failed", message, currentPercent);
             }
-            complete(false, "Download failed", message);
         } finally {
             stopForeground(false);
+            workerThread = null;
             stopSelf();
         }
     }
 
-    private void update(String status) {
+    private void checkCancelled() throws DownloadStoppedException {
+        if (cancelRequested) {
+            throw new DownloadStoppedException();
+        }
+    }
+
+    private void update(int percent, String status, String detail) {
+        currentPercent = Math.max(0, Math.min(100, percent));
+
         NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.notify(NOTIFICATION_ID, buildNotification(status, false));
+        nm.notify(
+                NOTIFICATION_ID,
+                buildNotification(status, currentPercent, false)
+        );
 
         Intent i = new Intent(ACTION_PROGRESS);
         i.setPackage(getPackageName());
         i.putExtra(EXTRA_STATUS, status);
+        i.putExtra(EXTRA_DETAIL, detail);
+        i.putExtra(EXTRA_PERCENT, currentPercent);
         i.putExtra(EXTRA_DONE, false);
         sendBroadcast(i);
     }
 
-    private void complete(boolean success, String status, String summary) {
+    private void complete(
+            boolean success,
+            String status,
+            String summary,
+            int percent
+    ) {
+        currentPercent = Math.max(0, Math.min(100, percent));
+
         NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.notify(NOTIFICATION_ID, buildNotification(
-                success ? status + " · " + summary : status + " · " + summary,
-                true
-        ));
+        nm.notify(
+                NOTIFICATION_ID,
+                buildNotification(status + " · " + summary, currentPercent, true)
+        );
 
         Intent i = new Intent(ACTION_PROGRESS);
         i.setPackage(getPackageName());
         i.putExtra(EXTRA_STATUS, status);
+        i.putExtra(EXTRA_DETAIL, summary);
+        i.putExtra(EXTRA_PERCENT, currentPercent);
         i.putExtra(EXTRA_DONE, true);
         i.putExtra(EXTRA_SUCCESS, success);
         i.putExtra(EXTRA_SUMMARY, summary);
@@ -153,23 +263,30 @@ public class DownloadService extends Service {
     }
 
     private void createChannel() {
-        if (android.os.Build.VERSION.SDK_INT >= 26) {
+        if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL,
                     "Course downloads",
                     NotificationManager.IMPORTANCE_LOW
             );
             channel.setDescription("Progress for active course downloads");
-            getSystemService(NotificationManager.class).createNotificationChannel(channel);
+            getSystemService(NotificationManager.class)
+                    .createNotificationChannel(channel);
         }
     }
 
-    private Notification buildNotification(String text, boolean done) {
-        Notification.Builder builder = android.os.Build.VERSION.SDK_INT >= 26
+    private Notification buildNotification(
+            String text,
+            int percent,
+            boolean done
+    ) {
+        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CHANNEL)
                 : new Notification.Builder(this);
 
-        builder.setContentTitle("Course Manager")
+        builder.setContentTitle(done
+                        ? "Course Manager"
+                        : "Course Manager · " + percent + "%")
                 .setContentText(text)
                 .setSmallIcon(done
                         ? android.R.drawable.stat_sys_download_done
@@ -177,7 +294,31 @@ public class DownloadService extends Service {
                 .setOngoing(!done)
                 .setOnlyAlertOnce(true);
 
-        if (!done) builder.setProgress(0, 0, true);
+        if (!done) {
+            builder.setProgress(100, percent, false);
+
+            Intent stop = new Intent(this, DownloadService.class);
+            stop.setAction(ACTION_STOP);
+
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 23) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+
+            PendingIntent stopIntent = PendingIntent.getService(
+                    this,
+                    77,
+                    stop,
+                    flags
+            );
+
+            builder.addAction(
+                    android.R.drawable.ic_media_pause,
+                    "Stop",
+                    stopIntent
+            );
+        }
+
         return builder.build();
     }
 
@@ -188,9 +329,13 @@ public class DownloadService extends Service {
         );
     }
 
-    private Uri ensureDirectory(Uri treeUri, Uri parent, String name) throws Exception {
-        Uri existing = findChild(treeUri, parent, name, true);
-        if (existing != null) return existing;
+    private Uri ensureDirectory(
+            Uri treeUri,
+            Uri parent,
+            String name
+    ) throws Exception {
+        ChildInfo existing = findChild(treeUri, parent, name, true);
+        if (existing != null) return existing.uri;
 
         Uri created = DocumentsContract.createDocument(
                 getContentResolver(),
@@ -198,59 +343,138 @@ public class DownloadService extends Service {
                 DocumentsContract.Document.MIME_TYPE_DIR,
                 name
         );
-        if (created == null) throw new IllegalStateException("Could not create folder " + name);
+
+        if (created == null) {
+            throw new IllegalStateException("Could not create folder " + name);
+        }
+
         return created;
     }
 
-    private Uri findChild(Uri treeUri, Uri parent, String name, boolean directory) {
+    private ChildInfo findChild(
+            Uri treeUri,
+            Uri parent,
+            String name,
+            boolean directory
+    ) {
         ContentResolver resolver = getContentResolver();
         String parentId = DocumentsContract.getDocumentId(parent);
-        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId);
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(
+                treeUri,
+                parentId
+        );
 
         String[] projection = {
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE
         };
 
-        try (Cursor cursor = resolver.query(children, projection, null, null, null)) {
+        try (Cursor cursor = resolver.query(
+                children,
+                projection,
+                null,
+                null,
+                null
+        )) {
             if (cursor == null) return null;
+
             while (cursor.moveToNext()) {
                 String id = cursor.getString(0);
                 String display = cursor.getString(1);
                 String mime = cursor.getString(2);
-                boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
+                long size = cursor.isNull(3) ? -1 : cursor.getLong(3);
+
+                boolean isDir =
+                        DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
+
                 if (name.equals(display) && isDir == directory) {
-                    return DocumentsContract.buildDocumentUriUsingTree(treeUri, id);
+                    Uri uri = DocumentsContract.buildDocumentUriUsingTree(
+                            treeUri,
+                            id
+                    );
+                    return new ChildInfo(uri, size);
                 }
             }
         } catch (Exception ignored) {
         }
+
         return null;
     }
 
-    private void copyDirectory(File source, Uri treeUri, Uri targetDir) throws Exception {
+    private void syncDirectory(File source, Uri targetDir) throws Exception {
+        if (source == null || !source.exists() || targetDir == null) return;
+
+        List<File> files = new ArrayList<>();
+        collectFiles(source, files);
+
+        int total = Math.max(1, files.size());
+
+        for (int i = 0; i < files.size(); i++) {
+            checkCancelled();
+
+            File file = files.get(i);
+            String relative = source.toURI()
+                    .relativize(file.toURI())
+                    .getPath();
+
+            Uri parent = targetDir;
+            String[] parts = relative.split("/");
+
+            for (int p = 0; p < parts.length - 1; p++) {
+                if (parts[p].isEmpty() || ".cache".equals(parts[p])) continue;
+                parent = ensureDirectory(destinationTree, parent, parts[p]);
+            }
+
+            copyFile(file, destinationTree, parent);
+
+            int percent = 95 + (int) (((i + 1) / (double) total) * 5);
+            update(
+                    Math.min(99, percent),
+                    "Finalizing files…",
+                    (i + 1) + "/" + total + " files checked"
+            );
+        }
+    }
+
+    private void collectFiles(File source, List<File> files) {
         File[] children = source.listFiles();
         if (children == null) return;
 
         for (File child : children) {
-            if (child.getName().equals(".cache")) continue;
+            if (".cache".equals(child.getName())) continue;
 
             if (child.isDirectory()) {
-                Uri next = ensureDirectory(treeUri, targetDir, child.getName());
-                copyDirectory(child, treeUri, next);
-            } else {
-                copyFile(child, treeUri, targetDir);
+                collectFiles(child, files);
+            } else if (!child.getName().endsWith(".part")) {
+                files.add(child);
             }
         }
     }
 
-    private void copyFile(File source, Uri treeUri, Uri targetDir) throws Exception {
+    private void copyFile(
+            File source,
+            Uri treeUri,
+            Uri targetDir
+    ) throws Exception {
+        checkCancelled();
+
         ContentResolver resolver = getContentResolver();
-        Uri existing = findChild(treeUri, targetDir, source.getName(), false);
+        ChildInfo existing = findChild(
+                treeUri,
+                targetDir,
+                source.getName(),
+                false
+        );
+
+        if (existing != null && existing.size == source.length()) {
+            return;
+        }
+
         if (existing != null) {
             try {
-                DocumentsContract.deleteDocument(resolver, existing);
+                DocumentsContract.deleteDocument(resolver, existing.uri);
             } catch (Exception ignored) {
             }
         }
@@ -261,18 +485,29 @@ public class DownloadService extends Service {
                 mimeFor(source.getName()),
                 source.getName()
         );
-        if (target == null) throw new IllegalStateException("Could not create " + source.getName());
+
+        if (target == null) {
+            throw new IllegalStateException(
+                    "Could not create " + source.getName()
+            );
+        }
 
         try (
                 FileInputStream in = new FileInputStream(source);
                 OutputStream out = resolver.openOutputStream(target, "w")
         ) {
-            if (out == null) throw new IllegalStateException("Could not open output stream.");
-            byte[] buffer = new byte[1024 * 256];
+            if (out == null) {
+                throw new IllegalStateException("Could not open output stream.");
+            }
+
+            byte[] buffer = new byte[256 * 1024];
             int count;
+
             while ((count = in.read(buffer)) != -1) {
+                checkCancelled();
                 out.write(buffer, 0, count);
             }
+
             out.flush();
         }
     }
@@ -293,7 +528,9 @@ public class DownloadService extends Service {
         if (file.isDirectory()) {
             File[] children = file.listFiles();
             if (children != null) {
-                for (File child : children) deleteRecursively(child);
+                for (File child : children) {
+                    deleteRecursively(child);
+                }
             }
         }
         file.delete();
@@ -302,5 +539,18 @@ public class DownloadService extends Service {
     @Override
     public IBinder onBind(Intent intent) {
         return null;
+    }
+
+    private static class ChildInfo {
+        final Uri uri;
+        final long size;
+
+        ChildInfo(Uri uri, long size) {
+            this.uri = uri;
+            this.size = size;
+        }
+    }
+
+    private static class DownloadStoppedException extends Exception {
     }
 }
