@@ -8,7 +8,7 @@
     <application
         android:name=".CourseManagerApp"
         android:allowBackup="false"
-        android:label="Course Manager"
+        android:label="Course Manager"\n        android:icon="@drawable/ic_app"\n        android:roundIcon="@drawable/ic_app"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false">
 
