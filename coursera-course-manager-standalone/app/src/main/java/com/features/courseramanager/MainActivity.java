@@ -47,6 +47,7 @@ public class MainActivity extends Activity {
     private ProgressBar progressBar;
     private TextView accountState;
     private Button downloadButton;
+    private Button pauseButton;
     private Button stopButton;
 
     private int destinationMode = 0;
@@ -59,6 +60,7 @@ public class MainActivity extends Activity {
             String detail = intent.getStringExtra(DownloadService.EXTRA_DETAIL);
             int percent = intent.getIntExtra(DownloadService.EXTRA_PERCENT, 0);
             boolean done = intent.getBooleanExtra(DownloadService.EXTRA_DONE, false);
+            boolean paused = intent.getBooleanExtra(DownloadService.EXTRA_PAUSED, false);
             boolean success = intent.getBooleanExtra(DownloadService.EXTRA_SUCCESS, false);
             String summary = intent.getStringExtra(DownloadService.EXTRA_SUMMARY);
 
@@ -68,23 +70,41 @@ public class MainActivity extends Activity {
             progressBar.setIndeterminate(false);
             progressBar.setProgress(percent);
 
+            String shownDetail =
+                    summary == null || summary.isEmpty()
+                            ? (detail == null ? "" : detail)
+                            : summary;
+            progressDetail.setText(shownDetail);
+
+            if (paused) {
+                downloadButton.setEnabled(false);
+                downloadButton.setAlpha(0.55f);
+
+                pauseButton.setVisibility(View.VISIBLE);
+                pauseButton.setEnabled(true);
+                pauseButton.setText("Resume download");
+                pauseButton.setOnClickListener(v -> resumeDownload());
+
+                stopButton.setVisibility(View.VISIBLE);
+                stopButton.setEnabled(true);
+                stopButton.setText("Cancel download");
+
+                progressTitle.setTextColor(Color.rgb(255, 149, 0));
+                progressPercent.setTextColor(Color.rgb(255, 149, 0));
+                return;
+            }
+
             if (done) {
                 downloadButton.setEnabled(true);
                 downloadButton.setAlpha(1f);
+                pauseButton.setVisibility(View.GONE);
                 stopButton.setVisibility(View.GONE);
-
-                progressDetail.setText(
-                        summary == null || summary.isEmpty()
-                                ? (detail == null ? "" : detail)
-                                : summary
-                );
 
                 progressTitle.setTextColor(
                         success
                                 ? Color.rgb(52, 199, 89)
                                 : Color.rgb(255, 59, 48)
                 );
-
                 progressPercent.setTextColor(
                         success
                                 ? Color.rgb(52, 199, 89)
@@ -93,13 +113,15 @@ public class MainActivity extends Activity {
             } else {
                 downloadButton.setEnabled(false);
                 downloadButton.setAlpha(0.55f);
-                stopButton.setVisibility(View.VISIBLE);
 
-                progressDetail.setText(
-                        detail == null || detail.isEmpty()
-                                ? "التحميل مستمر في الخلفية."
-                                : detail
-                );
+                pauseButton.setVisibility(View.VISIBLE);
+                pauseButton.setEnabled(true);
+                pauseButton.setText("Pause download");
+                pauseButton.setOnClickListener(v -> requestPause());
+
+                stopButton.setVisibility(View.VISIBLE);
+                stopButton.setEnabled(true);
+                stopButton.setText("Cancel download");
 
                 progressTitle.setTextColor(UiKit.TEXT);
                 progressPercent.setTextColor(UiKit.ACCENT);
@@ -131,6 +153,7 @@ public class MainActivity extends Activity {
         destinationMode = prefs.getInt("destination_mode", 0);
         refreshDestination();
         refreshAccountState();
+        restoreJobState();
     }
 
     private void buildUi() {
@@ -511,6 +534,31 @@ public class MainActivity extends Activity {
         );
         progressCard.addView(progressDetail);
 
+        pauseButton =
+                UiKit.secondaryButton(this, "Pause download");
+        pauseButton.setTextColor(UiKit.ACCENT);
+        pauseButton.setBackground(
+                UiKit.roundedStroke(
+                        this,
+                        Color.WHITE,
+                        14,
+                        UiKit.ACCENT
+                )
+        );
+
+        LinearLayout.LayoutParams pauseLp = UiKit.full(this);
+        pauseLp.setMargins(
+                0,
+                UiKit.dp(this, 12),
+                0,
+                0
+        );
+        progressCard.addView(pauseButton, pauseLp);
+        pauseButton.setVisibility(View.GONE);
+        pauseButton.setOnClickListener(v ->
+                requestPause()
+        );
+
         stopButton =
                 UiKit.secondaryButton(this, "Stop download");
         stopButton.setTextColor(Color.rgb(255, 59, 48));
@@ -701,13 +749,9 @@ public class MainActivity extends Activity {
     }
 
     private void beginDownload() {
-        String url =
-                courseInput.getText()
-                        .toString()
-                        .trim();
+        String url = courseInput.getText().toString().trim();
 
-        if (url.isEmpty() ||
-                !url.contains("coursera.org/learn/")) {
+        if (url.isEmpty() || !url.contains("coursera.org/learn/")) {
             Toast.makeText(
                     this,
                     "الصق رابط Coursera صحيح.",
@@ -716,32 +760,21 @@ public class MainActivity extends Activity {
             return;
         }
 
-        String cookies = prefs.getString(
-                LoginActivity.COOKIE_KEY,
-                ""
-        );
+        String cookies = prefs.getString(LoginActivity.COOKIE_KEY, "");
 
-        if (cookies == null ||
-                !cookies.contains("\tCAUTH\t")) {
+        if (cookies == null || !cookies.contains("\tCAUTH\t")) {
             Toast.makeText(
                     this,
                     "اربط حساب Coursera أولاً.",
                     Toast.LENGTH_LONG
             ).show();
 
-            startActivity(
-                    new Intent(
-                            this,
-                            LoginActivity.class
-                    )
-            );
+            startActivity(new Intent(this, LoginActivity.class));
             return;
         }
 
         String uri = prefs.getString(
-                destinationMode == 0
-                        ? "local_uri"
-                        : "drive_uri",
+                destinationMode == 0 ? "local_uri" : "drive_uri",
                 ""
         );
 
@@ -753,32 +786,29 @@ public class MainActivity extends Activity {
                             : "اختار فولدر Google Drive أولاً.",
                     Toast.LENGTH_LONG
             ).show();
-
             chooseDestinationFolder();
             return;
         }
 
-        Intent service =
-                new Intent(
-                        this,
-                        DownloadService.class
-                );
+        prefs.edit()
+                .putString("job_course_url", url)
+                .putString("job_destination_uri", uri)
+                .putInt("job_modules", selectedModules())
+                .putBoolean("job_fallback_arabic", fallbackSwitch.isChecked())
+                .putBoolean("job_scan_pdfs", pdfSwitch.isChecked())
+                .putString("job_state", "running")
+                .putInt("job_percent", 0)
+                .putString("job_status", "Preparing course…")
+                .putString("job_detail", "Reading course content.")
+                .apply();
 
+        Intent service = new Intent(this, DownloadService.class);
         service.putExtra("course_url", url);
         service.putExtra("cookies", cookies);
         service.putExtra("destination_uri", uri);
-        service.putExtra(
-                "modules",
-                selectedModules()
-        );
-        service.putExtra(
-                "fallback_arabic",
-                fallbackSwitch.isChecked()
-        );
-        service.putExtra(
-                "scan_pdfs",
-                pdfSwitch.isChecked()
-        );
+        service.putExtra("modules", selectedModules());
+        service.putExtra("fallback_arabic", fallbackSwitch.isChecked());
+        service.putExtra("scan_pdfs", pdfSwitch.isChecked());
 
         if (Build.VERSION.SDK_INT >= 26) {
             startForegroundService(service);
@@ -786,24 +816,11 @@ public class MainActivity extends Activity {
             startService(service);
         }
 
-        downloadButton.setEnabled(false);
-        downloadButton.setAlpha(0.55f);
-
-        progressCard.setVisibility(View.VISIBLE);
-        progressTitle.setText("Preparing course…");
-        progressTitle.setTextColor(UiKit.TEXT);
-        progressPercent.setText("0%");
-        progressPercent.setTextColor(UiKit.ACCENT);
-        progressDetail.setText(
+        showRunningUi(
+                0,
+                "Preparing course…",
                 "قراءة محتوى الكورس قبل بدء الملفات."
         );
-
-        progressBar.setIndeterminate(false);
-        progressBar.setProgress(0);
-
-        stopButton.setVisibility(View.VISIBLE);
-        stopButton.setEnabled(true);
-        stopButton.setText("Stop download");
 
         Toast.makeText(
                 this,
@@ -812,27 +829,177 @@ public class MainActivity extends Activity {
         ).show();
     }
 
-    private void requestStop() {
-        stopButton.setEnabled(false);
-        stopButton.setText("Stopping…");
+    private void requestPause() {
+        pauseButton.setEnabled(false);
+        pauseButton.setText("Pausing…");
 
-        Intent stop =
-                new Intent(
-                        this,
-                        DownloadService.class
-                );
+        Intent pause = new Intent(this, DownloadService.class);
+        pause.setAction(DownloadService.ACTION_PAUSE);
+        startService(pause);
 
-        stop.setAction(
-                DownloadService.ACTION_STOP
+        progressTitle.setText("Pausing download…");
+        progressDetail.setText(
+                "هيتم حفظ الجزء الحالي، وتقدر تكمل من نفس المكان بعدين."
+        );
+    }
+
+    private void resumeDownload() {
+        String cookies = prefs.getString(LoginActivity.COOKIE_KEY, "");
+        if (cookies == null || !cookies.contains("\tCAUTH\t")) {
+            Toast.makeText(
+                    this,
+                    "جلسة Coursera غير متاحة. اربط الحساب ثم اضغط Resume.",
+                    Toast.LENGTH_LONG
+            ).show();
+            return;
+        }
+
+        pauseButton.setEnabled(false);
+        pauseButton.setText("Resuming…");
+
+        Intent resume = new Intent(this, DownloadService.class);
+        resume.setAction(DownloadService.ACTION_RESUME);
+
+        if (Build.VERSION.SDK_INT >= 26) {
+            startForegroundService(resume);
+        } else {
+            startService(resume);
+        }
+
+        prefs.edit().putString("job_state", "running").apply();
+
+        showRunningUi(
+                prefs.getInt("job_percent", 0),
+                "Resuming download…",
+                "Checking completed files and continuing the partial file."
+        );
+    }
+
+    private void showRunningUi(int percent, String status, String detail) {
+        downloadButton.setEnabled(false);
+        downloadButton.setAlpha(0.55f);
+
+        progressCard.setVisibility(View.VISIBLE);
+        progressTitle.setText(status);
+        progressTitle.setTextColor(UiKit.TEXT);
+
+        progressPercent.setText(percent + "%");
+        progressPercent.setTextColor(UiKit.ACCENT);
+
+        progressDetail.setText(detail);
+        progressBar.setIndeterminate(false);
+        progressBar.setProgress(percent);
+
+        pauseButton.setVisibility(View.VISIBLE);
+        pauseButton.setEnabled(true);
+        pauseButton.setText("Pause download");
+        pauseButton.setOnClickListener(v -> requestPause());
+
+        stopButton.setVisibility(View.VISIBLE);
+        stopButton.setEnabled(true);
+        stopButton.setText("Cancel download");
+    }
+
+    private void showPausedUi(int percent, String status, String detail) {
+        downloadButton.setEnabled(false);
+        downloadButton.setAlpha(0.55f);
+
+        progressCard.setVisibility(View.VISIBLE);
+        progressTitle.setText(status);
+        progressTitle.setTextColor(Color.rgb(255, 149, 0));
+
+        progressPercent.setText(percent + "%");
+        progressPercent.setTextColor(Color.rgb(255, 149, 0));
+
+        progressDetail.setText(detail);
+        progressBar.setIndeterminate(false);
+        progressBar.setProgress(percent);
+
+        pauseButton.setVisibility(View.VISIBLE);
+        pauseButton.setEnabled(true);
+        pauseButton.setText("Resume download");
+        pauseButton.setOnClickListener(v -> resumeDownload());
+
+        stopButton.setVisibility(View.VISIBLE);
+        stopButton.setEnabled(true);
+        stopButton.setText("Cancel download");
+    }
+
+    private void restoreJobState() {
+        String savedUrl = prefs.getString("job_course_url", "");
+        if (savedUrl != null && !savedUrl.isEmpty()) {
+            courseInput.setText(savedUrl);
+        }
+
+        int modules = prefs.getInt("job_modules", 0);
+        if (modules >= 0 && modules <= 5) {
+            scopeSpinner.setSelection(modules);
+        }
+
+        fallbackSwitch.setChecked(
+                prefs.getBoolean("job_fallback_arabic", true)
+        );
+        pdfSwitch.setChecked(
+                prefs.getBoolean("job_scan_pdfs", true)
         );
 
+        String state = prefs.getString("job_state", "");
+        int percent = prefs.getInt("job_percent", 0);
+        String status = prefs.getString("job_status", "");
+        String detail = prefs.getString("job_detail", "");
+
+        if ("running".equals(state) || "pausing".equals(state)) {
+            if (DownloadService.isRunning()) {
+                showRunningUi(
+                        percent,
+                        status.isEmpty() ? "Downloading…" : status,
+                        detail
+                );
+            } else {
+                prefs.edit().putString("job_state", "paused").apply();
+                showPausedUi(
+                        percent,
+                        "Download ready to resume",
+                        "التطبيق اتقفل أثناء المهمة. اضغط Resume للمتابعة من الملفات المحفوظة."
+                );
+            }
+        } else if ("paused".equals(state)) {
+            showPausedUi(
+                    percent,
+                    status.isEmpty() ? "Download paused" : status,
+                    detail.isEmpty()
+                            ? "اضغط Resume للمتابعة من نفس المكان."
+                            : detail
+            );
+        } else if (
+                "complete".equals(state) ||
+                "failed".equals(state) ||
+                "stopped".equals(state)
+        ) {
+            progressCard.setVisibility(View.VISIBLE);
+            progressTitle.setText(status);
+            progressPercent.setText(percent + "%");
+            progressBar.setProgress(percent);
+            progressDetail.setText(detail);
+            pauseButton.setVisibility(View.GONE);
+            stopButton.setVisibility(View.GONE);
+            downloadButton.setEnabled(true);
+            downloadButton.setAlpha(1f);
+        }
+    }
+
+    private void requestStop() {
+        pauseButton.setEnabled(false);
+        stopButton.setEnabled(false);
+        stopButton.setText("Cancelling…");
+
+        Intent stop = new Intent(this, DownloadService.class);
+        stop.setAction(DownloadService.ACTION_STOP);
         startService(stop);
 
-        progressTitle.setText(
-                "Stopping download…"
-        );
+        progressTitle.setText("Cancelling download…");
         progressDetail.setText(
-                "هيتم إيقاف العملية بأمان مع الاحتفاظ بالملفات المكتملة."
+                "سيتم إلغاء الجزء غير المكتمل مع الاحتفاظ بالملفات التي اكتملت."
         );
     }
 
@@ -878,6 +1045,7 @@ public class MainActivity extends Activity {
         if (prefs != null) {
             refreshAccountState();
             refreshDestination();
+            restoreJobState();
         }
     }
 }
