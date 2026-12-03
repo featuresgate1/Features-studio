@@ -23,13 +23,6 @@ def _slug(value):
     return value.rstrip("/").split("/")[-1]
 
 
-def _count_files(root, suffix):
-    return len([
-        p for p in Path(root).rglob("*")
-        if p.is_file() and p.name.lower().endswith(suffix)
-    ])
-
-
 def _fix_url(url):
     pattern = re.compile(r"https://github\.com/([^/]+)/([^/]+)/blob/(.+)")
     m = pattern.fullmatch(url or "")
@@ -41,76 +34,64 @@ def _fix_url(url):
     return url
 
 
-class ProgressState:
-    def __init__(self, state_dir):
-        self.state_dir = Path(state_dir)
-        self.state_dir.mkdir(parents=True, exist_ok=True)
+def _count_files(root, suffix):
+    return len([
+        p for p in Path(root).rglob("*")
+        if p.is_file() and p.name.lower().endswith(suffix)
+    ])
 
-        self.progress_file = self.state_dir / "progress.json"
-        self.cancel_file = self.state_dir / "cancel.flag"
-        self.completed_dir = self.state_dir / "completed"
-        self.completed_dir.mkdir(parents=True, exist_ok=True)
 
-        try:
-            self.cancel_file.unlink()
-        except FileNotFoundError:
-            pass
-
-        for marker in self.completed_dir.glob("*.txt"):
-            try:
-                marker.unlink()
-            except OSError:
-                pass
-
-        self._marker_seq = 0
-        self.write(0, "Preparing…", "Starting download engine")
-
-    def cancelled(self):
-        return self.cancel_file.exists()
+class Reporter:
+    def __init__(self, callback, course_dir):
+        self.callback = callback
+        self.course_dir = Path(course_dir).resolve()
 
     def check_cancel(self):
-        if self.cancelled():
-            raise RuntimeError(_CANCEL_TOKEN)
+        try:
+            if bool(self.callback.isCancelled()):
+                raise RuntimeError(_CANCEL_TOKEN)
+        except RuntimeError:
+            raise
+        except Exception:
+            pass
 
-    def write(
-        self,
-        percent,
-        status,
-        detail="",
-        current=0,
-        total=0,
-        bytes_done=0,
-        bytes_total=0,
-    ):
-        data = {
-            "percent": max(0, min(100, int(round(percent)))),
-            "status": str(status or ""),
-            "detail": str(detail or ""),
-            "current": int(current or 0),
-            "total": int(total or 0),
-            "bytes_done": int(bytes_done or 0),
-            "bytes_total": int(bytes_total or 0),
-            "timestamp": time.time(),
-        }
+    def progress(self, percent, status, detail=""):
+        self.check_cancel()
+        value = max(0, min(100, int(round(percent))))
+        try:
+            self.callback.onProgress(value, str(status or ""), str(detail or ""))
+        except Exception:
+            pass
 
-        tmp = self.progress_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, self.progress_file)
+    def completed(self, filename):
+        self.check_cancel()
 
-    def mark_completed(self, filename):
-        self._marker_seq += 1
-        marker = self.completed_dir / f"{self._marker_seq:08d}.txt"
-        tmp = marker.with_suffix(".tmp")
-        tmp.write_text(str(Path(filename).resolve()), encoding="utf-8")
-        os.replace(tmp, marker)
+        path = Path(filename).resolve()
+        try:
+            relative = path.relative_to(self.course_dir)
+        except ValueError:
+            return
+
+        relative_text = str(relative).replace("\\", "/")
+
+        if relative_text.startswith(".cache/"):
+            return
+
+        self.callback.onFileComplete(
+            str(path),
+            relative_text,
+        )
 
 
 def _english_subtitles(course_dir):
     result = []
+
     for p in sorted(Path(course_dir).rglob("*.srt")):
         n = p.name.lower()
+
         if n.endswith(".ar.srt"):
             continue
+
         if n.endswith(".en.srt"):
             result.append(p)
 
@@ -125,13 +106,15 @@ def _english_subtitles(course_dir):
 
 def _arabic_dest(src):
     name = src.name
+
     if name.lower().endswith(".en.srt"):
         return src.with_name(name[:-7] + ".ar.srt")
+
     return src.with_name(src.stem + ".ar.srt")
 
 
-def _translate_text(session, text, progress):
-    progress.check_cancel()
+def _translate_text(session, text, reporter):
+    reporter.check_cancel()
 
     if not text.strip():
         return text
@@ -145,7 +128,8 @@ def _translate_text(session, text, progress):
     }
 
     for attempt in range(4):
-        progress.check_cancel()
+        reporter.check_cancel()
+
         try:
             r = session.get(
                 "https://translate.googleapis.com/translate_a/single",
@@ -153,23 +137,43 @@ def _translate_text(session, text, progress):
                 timeout=(10, 20),
             )
             r.raise_for_status()
+
             data = r.json()
+
             return "".join(
-                item[0] for item in data[0]
+                item[0]
+                for item in data[0]
                 if item and item[0]
             )
+
         except Exception:
-            progress.check_cancel()
+            reporter.check_cancel()
+
             if attempt == 3:
                 raise
+
             time.sleep(1.0 * (attempt + 1))
 
     return text
 
 
-def _translate_srt(src, dest, progress, file_index, file_total):
-    raw = src.read_text(encoding="utf-8-sig", errors="replace")
-    blocks = re.split(r"\n\s*\n", raw.strip())
+def _translate_srt(
+    src,
+    dest,
+    reporter,
+    file_index,
+    file_total,
+):
+    raw = src.read_text(
+        encoding="utf-8-sig",
+        errors="replace",
+    )
+
+    blocks = re.split(
+        r"\n\s*\n",
+        raw.strip(),
+    )
+
     session = requests.Session()
     session.headers["User-Agent"] = "Mozilla/5.0"
 
@@ -177,65 +181,103 @@ def _translate_srt(src, dest, progress, file_index, file_total):
     cue_total = max(1, len(blocks))
 
     for cue_index, block in enumerate(blocks):
-        progress.check_cancel()
+        reporter.check_cancel()
 
         lines = block.splitlines()
+
         if len(lines) < 3 or "-->" not in lines[1]:
             output.append(block)
+
         else:
             number = lines[0]
             timing = lines[1]
             text = "\n".join(lines[2:])
 
             try:
-                arabic = _translate_text(session, text, progress)
+                arabic = _translate_text(
+                    session,
+                    text,
+                    reporter,
+                )
             except Exception:
-                progress.check_cancel()
+                reporter.check_cancel()
                 arabic = text
 
-            output.append(number + "\n" + timing + "\n" + arabic)
+            output.append(
+                number + "\n" +
+                timing + "\n" +
+                arabic
+            )
 
         file_fraction = (cue_index + 1) / cue_total
-        overall_fraction = (file_index + file_fraction) / max(1, file_total)
-        percent = 85 + (overall_fraction * 8)
+        overall_fraction = (
+            file_index + file_fraction
+        ) / max(1, file_total)
 
-        progress.write(
+        percent = 80 + (overall_fraction * 8)
+
+        reporter.progress(
             percent,
             "Creating Arabic subtitles…",
             f"{file_index + 1}/{file_total} · {src.parent.name}",
-            file_index + 1,
-            file_total,
         )
 
         time.sleep(0.03)
 
-    progress.check_cancel()
-    dest.write_text("\n\n".join(output) + "\n", encoding="utf-8")
-    progress.mark_completed(dest)
+    reporter.check_cancel()
+
+    dest.write_text(
+        "\n\n".join(output) + "\n",
+        encoding="utf-8",
+    )
+
+    reporter.completed(dest)
 
 
-def _fallback_arabic(course_dir, progress):
+def _fallback_arabic(course_dir, reporter):
     sources = _english_subtitles(course_dir)
 
     missing = []
+
     for src in sources:
         dest = _arabic_dest(src)
-        if not dest.exists() or dest.stat().st_size <= 100:
+
+        if (
+            not dest.exists()
+            or dest.stat().st_size <= 100
+        ):
             missing.append((src, dest))
 
     if not missing:
-        progress.write(93, "Arabic subtitles ready", "No fallback translation needed")
+        reporter.progress(
+            88,
+            "Arabic subtitles ready",
+            "Official Arabic subtitles are available.",
+        )
         return 0
 
-    created = 0
     total = len(missing)
+    created = 0
 
     for index, (src, dest) in enumerate(missing):
-        progress.check_cancel()
-        _translate_srt(src, dest, progress, index, total)
+        reporter.check_cancel()
+
+        _translate_srt(
+            src,
+            dest,
+            reporter,
+            index,
+            total,
+        )
+
         created += 1
 
-    progress.write(93, "Arabic subtitles ready", f"{created} fallback subtitle files created")
+    reporter.progress(
+        88,
+        "Arabic subtitles ready",
+        f"{created} Arabic subtitle files created.",
+    )
+
     return created
 
 
@@ -245,28 +287,44 @@ def _load_cookie_session(cookie_file):
 
     try:
         jar = MozillaCookieJar(str(cookie_file))
-        jar.load(ignore_discard=True, ignore_expires=True)
+        jar.load(
+            ignore_discard=True,
+            ignore_expires=True,
+        )
         session.cookies.update(jar)
+
     except Exception:
         pass
 
     return session
 
 
-def _download_external_pdfs(course_dir, cookie_file, progress):
+def _download_external_pdfs(
+    course_dir,
+    cookie_file,
+    reporter,
+):
     root = Path(course_dir)
     session = _load_cookie_session(cookie_file)
+
     seen = set()
     candidates = []
 
-    progress.write(93, "Checking PDF resources…", "Scanning downloaded readings")
+    reporter.progress(
+        88,
+        "Checking PDF resources…",
+        "Scanning downloaded readings.",
+    )
 
     for html in root.rglob("*.html"):
-        progress.check_cancel()
+        reporter.check_cancel()
 
         try:
             soup = BeautifulSoup(
-                html.read_text(encoding="utf-8", errors="ignore"),
+                html.read_text(
+                    encoding="utf-8",
+                    errors="ignore",
+                ),
                 "html.parser",
             )
         except Exception:
@@ -275,109 +333,180 @@ def _download_external_pdfs(course_dir, cookie_file, progress):
         for a in soup.find_all("a", href=True):
             url = a["href"].strip()
             label = a.get_text(" ", strip=True)
+
             test = (url + " " + label).lower()
 
-            if not url.startswith(("http://", "https://")):
+            if not url.startswith(
+                ("http://", "https://")
+            ):
                 continue
 
-            if not any(k in test for k in (
-                ".pdf", " pdf", "handout", "worksheet", "workbook", "slides"
-            )):
+            if not any(
+                key in test
+                for key in (
+                    ".pdf",
+                    " pdf",
+                    "handout",
+                    "worksheet",
+                    "workbook",
+                    "slides",
+                )
+            ):
                 continue
 
             key = (str(html), url)
+
             if key in seen:
                 continue
 
             seen.add(key)
             candidates.append((html, url))
 
-    added = 0
     total = len(candidates)
 
     if total == 0:
-        progress.write(97, "PDF resources checked", "No extra PDF links found")
+        reporter.progress(
+            94,
+            "PDF resources checked",
+            "No extra PDF links found.",
+        )
         return 0
 
-    for index, (html, url) in enumerate(candidates):
-        progress.check_cancel()
+    added = 0
 
-        progress.write(
-            93 + (4 * (index / max(1, total))),
+    for index, (html, url) in enumerate(candidates):
+        reporter.check_cancel()
+
+        reporter.progress(
+            88 + (6 * (index / max(1, total))),
             "Checking PDF resources…",
             f"{index + 1}/{total}",
-            index + 1,
-            total,
         )
 
         try:
-            r = session.get(url, timeout=(10, 30), allow_redirects=True)
+            r = session.get(
+                url,
+                timeout=(10, 30),
+                allow_redirects=True,
+            )
             r.raise_for_status()
-            progress.check_cancel()
 
-            ctype = r.headers.get("content-type", "").lower()
-            if not (r.content.startswith(b"%PDF") or "application/pdf" in ctype):
+            reporter.check_cancel()
+
+            content_type = (
+                r.headers
+                .get("content-type", "")
+                .lower()
+            )
+
+            if not (
+                r.content.startswith(b"%PDF")
+                or "application/pdf" in content_type
+            ):
                 continue
 
             out_dir = html.parent / "PDF Resources"
-            out_dir.mkdir(parents=True, exist_ok=True)
+            out_dir.mkdir(
+                parents=True,
+                exist_ok=True,
+            )
 
-            name = unquote(Path(urlparse(url).path).name) or f"resource_{added + 1}.pdf"
-            name = re.sub(r'[\\/:*?"<>|]', "_", name)
+            name = (
+                unquote(
+                    Path(
+                        urlparse(url).path
+                    ).name
+                )
+                or f"resource_{added + 1}.pdf"
+            )
+
+            name = re.sub(
+                r'[\\/:*?"<>|]',
+                "_",
+                name,
+            )
+
             if not name.lower().endswith(".pdf"):
                 name += ".pdf"
 
             dest = out_dir / name
+
             if not dest.exists():
                 dest.write_bytes(r.content)
 
-            progress.mark_completed(dest)
+            reporter.completed(dest)
             added += 1
 
         except RuntimeError:
             raise
+
         except Exception:
             pass
 
-    progress.write(97, "PDF resources checked", f"{added} extra PDF files found")
+    reporter.progress(
+        94,
+        "PDF resources checked",
+        f"{added} extra PDF files found.",
+    )
+
     return added
 
 
-def _download_tasks(tasks, progress):
+def _download_tasks(tasks, reporter):
     total = len(tasks)
 
     if total == 0:
-        progress.write(85, "Course files ready", "No network files were required")
+        reporter.progress(
+            80,
+            "Course files ready",
+            "No additional network files were required.",
+        )
         return
 
     session = requests.Session()
     session.headers["User-Agent"] = "Mozilla/5.0"
 
     for index, task in enumerate(tasks):
-        progress.check_cancel()
+        reporter.check_cancel()
 
         url = _fix_url(task["url"])
         filename = Path(task["filename"])
-        filename.parent.mkdir(parents=True, exist_ok=True)
+
+        filename.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
 
         display = filename.name
-        parent = filename.parent.name
-        if parent:
-            display = f"{parent} / {display}"
 
-        if filename.exists() and filename.stat().st_size > 0:
-            progress.mark_completed(filename)
-            finished_fraction = (index + 1) / total
-            progress.write(
-                10 + (75 * finished_fraction),
+        if filename.parent.name:
+            display = (
+                filename.parent.name +
+                " / " +
+                filename.name
+            )
+
+        if (
+            filename.exists()
+            and filename.stat().st_size > 0
+        ):
+            reporter.completed(filename)
+
+            reporter.progress(
+                10 + (
+                    70 *
+                    ((index + 1) / total)
+                ),
                 f"Downloading {index + 1}/{total}",
                 display,
-                index + 1,
-                total,
             )
+
             continue
 
-        part = filename.with_name(filename.name + ".part")
+        part = filename.with_name(
+            filename.name + ".part"
+        )
+
         if part.exists():
             try:
                 part.unlink()
@@ -387,7 +516,8 @@ def _download_tasks(tasks, progress):
         last_error = None
 
         for attempt in range(3):
-            progress.check_cancel()
+            reporter.check_cancel()
+
             bytes_done = 0
 
             try:
@@ -396,19 +526,26 @@ def _download_tasks(tasks, progress):
                     stream=True,
                     timeout=(15, 45),
                     allow_redirects=True,
-                ) as r:
-                    r.raise_for_status()
+                ) as response:
+
+                    response.raise_for_status()
 
                     try:
-                        bytes_total = int(r.headers.get("content-length") or 0)
+                        bytes_total = int(
+                            response.headers.get(
+                                "content-length"
+                            ) or 0
+                        )
                     except Exception:
                         bytes_total = 0
 
                     with open(part, "wb") as out:
-                        last_progress_write = 0.0
+                        last_update = 0.0
 
-                        for chunk in r.iter_content(chunk_size=256 * 1024):
-                            progress.check_cancel()
+                        for chunk in response.iter_content(
+                            chunk_size=256 * 1024
+                        ):
+                            reporter.check_cancel()
 
                             if not chunk:
                                 continue
@@ -417,39 +554,60 @@ def _download_tasks(tasks, progress):
                             bytes_done += len(chunk)
 
                             now = time.monotonic()
-                            if now - last_progress_write >= 0.25:
+
+                            if now - last_update >= 0.20:
                                 if bytes_total > 0:
-                                    file_fraction = min(1.0, bytes_done / bytes_total)
+                                    file_fraction = min(
+                                        1.0,
+                                        bytes_done / bytes_total,
+                                    )
                                 else:
                                     file_fraction = 0.0
 
-                                overall_fraction = (index + file_fraction) / total
-                                percent = 10 + (75 * overall_fraction)
+                                overall_fraction = (
+                                    index + file_fraction
+                                ) / total
 
-                                progress.write(
+                                percent = (
+                                    10 +
+                                    (70 * overall_fraction)
+                                )
+
+                                if bytes_total > 0:
+                                    mb_done = bytes_done / 1048576
+                                    mb_total = bytes_total / 1048576
+
+                                    detail = (
+                                        f"{display} · "
+                                        f"{mb_done:.1f}/{mb_total:.1f} MB"
+                                    )
+                                else:
+                                    detail = display
+
+                                reporter.progress(
                                     percent,
                                     f"Downloading {index + 1}/{total}",
-                                    display,
-                                    index + 1,
-                                    total,
-                                    bytes_done,
-                                    bytes_total,
+                                    detail,
                                 )
-                                last_progress_write = now
 
-                progress.check_cancel()
-                os.replace(part, filename)
-                progress.mark_completed(filename)
+                                last_update = now
 
-                finished_fraction = (index + 1) / total
-                progress.write(
-                    10 + (75 * finished_fraction),
+                reporter.check_cancel()
+
+                os.replace(
+                    part,
+                    filename,
+                )
+
+                reporter.completed(filename)
+
+                reporter.progress(
+                    10 + (
+                        70 *
+                        ((index + 1) / total)
+                    ),
                     f"Downloading {index + 1}/{total}",
                     display,
-                    index + 1,
-                    total,
-                    bytes_done,
-                    bytes_total,
                 )
 
                 last_error = None
@@ -462,6 +620,7 @@ def _download_tasks(tasks, progress):
                     except OSError:
                         pass
                     raise
+
                 last_error = exc
 
             except Exception as exc:
@@ -473,14 +632,18 @@ def _download_tasks(tasks, progress):
                 pass
 
             if attempt < 2:
-                progress.write(
-                    10 + (75 * (index / total)),
-                    f"Retrying file {index + 1}/{total}",
+                reporter.progress(
+                    10 + (
+                        70 *
+                        (index / total)
+                    ),
+                    f"Retrying {index + 1}/{total}",
                     display,
-                    index + 1,
-                    total,
                 )
-                time.sleep(1.5 * (attempt + 1))
+
+                time.sleep(
+                    1.5 * (attempt + 1)
+                )
 
         if last_error is not None:
             raise last_error
@@ -491,31 +654,65 @@ def run_download(
     modules,
     cookies_text,
     work_root,
+    callback,
     arabic_fallback=True,
     scan_pdfs=True,
 ):
     slug = _slug(course_url)
+
     if not slug:
-        raise ValueError("Invalid Coursera course URL.")
+        raise ValueError(
+            "Invalid Coursera course URL."
+        )
 
     work_root = Path(work_root)
+
     outdir = work_root / "courses"
-    outdir.mkdir(parents=True, exist_ok=True)
+    outdir.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
 
     state = work_root / "state"
-    state.mkdir(parents=True, exist_ok=True)
-    progress = ProgressState(state)
+    state.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
 
-    cookie_file = state / "coursera-cookies.txt"
-    cookie_file.write_text(cookies_text, encoding="utf-8")
+    cookie_file = (
+        state /
+        "coursera-cookies.txt"
+    )
+
+    cookie_file.write_text(
+        cookies_text,
+        encoding="utf-8",
+    )
 
     course_dir = outdir / slug
-    cache = course_dir / ".cache"
-    cache.mkdir(parents=True, exist_ok=True)
-    config_logger(str(cache / "main.log"))
 
-    progress.check_cancel()
-    progress.write(2, "Scanning course…", "Connecting to Coursera")
+    cache = course_dir / ".cache"
+    cache.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    config_logger(
+        str(cache / "main.log")
+    )
+
+    reporter = Reporter(
+        callback,
+        course_dir,
+    )
+
+    callback.onCourseReady(slug)
+
+    reporter.progress(
+        2,
+        "Scanning course…",
+        "Connecting to Coursera.",
+    )
 
     soc = crawl(
         str(cookie_file),
@@ -525,62 +722,127 @@ def run_download(
         include_quiz=False,
     )
 
-    progress.check_cancel()
-    progress.write(8, "Course found", "Preparing lessons and files")
+    reporter.progress(
+        8,
+        "Course found",
+        "Preparing lessons and files.",
+    )
 
-    module_count = int(modules or 0)
+    module_count = int(
+        modules or 0
+    )
+
     if module_count > 0:
-        soc["modules"] = soc.get("modules", [])[:module_count]
+        soc["modules"] = (
+            soc
+            .get("modules", [])
+            [:module_count]
+        )
 
     tasks = gather_dl_tasks(
         str(outdir),
         soc,
-        subtitle_langs=["en", "ar"],
+        subtitle_langs=[
+            "en",
+            "ar",
+        ],
     )
 
-    progress.check_cancel()
-    progress.write(
+    reporter.progress(
         10,
         "Starting downloads…",
-        f"{len(tasks)} network files",
-        0,
-        len(tasks),
+        f"{len(tasks)} files queued.",
     )
 
-    _download_tasks(tasks, progress)
+    _download_tasks(
+        tasks,
+        reporter,
+    )
 
-    progress.check_cancel()
-    progress.write(85, "Course files downloaded", "Checking subtitles")
+    reporter.progress(
+        80,
+        "Course files downloaded",
+        "Checking subtitles.",
+    )
 
     fallback_created = 0
-    if bool(arabic_fallback):
-        fallback_created = _fallback_arabic(course_dir, progress)
-    else:
-        progress.write(93, "Subtitles ready", "Automatic Arabic fallback is off")
 
-    progress.check_cancel()
+    if bool(arabic_fallback):
+        fallback_created = (
+            _fallback_arabic(
+                course_dir,
+                reporter,
+            )
+        )
+    else:
+        reporter.progress(
+            88,
+            "Subtitles ready",
+            "Automatic Arabic fallback is off.",
+        )
+
+    reporter.check_cancel()
 
     pdf_added = 0
+
     if bool(scan_pdfs):
-        pdf_added = _download_external_pdfs(course_dir, cookie_file, progress)
+        pdf_added = (
+            _download_external_pdfs(
+                course_dir,
+                cookie_file,
+                reporter,
+            )
+        )
     else:
-        progress.write(97, "PDF scan skipped", "Extra PDF search is off")
+        reporter.progress(
+            94,
+            "PDF scan skipped",
+            "Extra PDF search is off.",
+        )
 
-    progress.check_cancel()
-    progress.write(98, "Finalizing course…", "Preparing final files")
+    reporter.check_cancel()
 
-    videos = _count_files(course_dir, ".mp4")
-    pdfs = _count_files(course_dir, ".pdf")
-    arabic = len(list(course_dir.rglob("*.ar.srt")))
+    reporter.progress(
+        94,
+        "Preparing final files…",
+        "Finishing readings and playlists.",
+    )
+
+    videos = _count_files(
+        course_dir,
+        ".mp4",
+    )
+
+    pdfs = _count_files(
+        course_dir,
+        ".pdf",
+    )
+
+    arabic = len(
+        list(
+            course_dir.rglob(
+                "*.ar.srt"
+            )
+        )
+    )
+
     english = len([
-        p for p in course_dir.rglob("*.srt")
-        if p.name.lower().endswith(".en.srt")
+        p
+        for p
+        in course_dir.rglob("*.srt")
+        if p.name.lower().endswith(
+            ".en.srt"
+        )
     ])
 
     if english == 0:
         english = len([
-            p for p in course_dir.rglob("*.srt")
-            if not p.name.lower().endswith(".ar.srt")
+            p
+            for p
+            in course_dir.rglob("*.srt")
+            if not p.name.lower().endswith(
+                ".ar.srt"
+            )
         ])
 
     result = {
@@ -594,4 +856,7 @@ def run_download(
         "extra_pdfs_created": pdf_added,
     }
 
-    return json.dumps(result, ensure_ascii=False)
+    return json.dumps(
+        result,
+        ensure_ascii=False,
+    )
