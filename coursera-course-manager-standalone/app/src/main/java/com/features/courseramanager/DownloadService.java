@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.ContentResolver;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -27,20 +28,26 @@ import java.util.List;
 public class DownloadService extends Service {
     public static final String ACTION_PROGRESS = "com.features.courseramanager.PROGRESS";
     public static final String ACTION_STOP = "com.features.courseramanager.STOP_DOWNLOAD";
+    public static final String ACTION_PAUSE = "com.features.courseramanager.PAUSE_DOWNLOAD";
+    public static final String ACTION_RESUME = "com.features.courseramanager.RESUME_DOWNLOAD";
 
     public static final String EXTRA_STATUS = "status";
     public static final String EXTRA_DETAIL = "detail";
     public static final String EXTRA_PERCENT = "percent";
     public static final String EXTRA_DONE = "done";
     public static final String EXTRA_SUCCESS = "success";
+    public static final String EXTRA_PAUSED = "paused";
     public static final String EXTRA_SUMMARY = "summary";
 
     private static final String CHANNEL = "course_downloads";
     private static final int NOTIFICATION_ID = 41;
 
     private volatile boolean cancelRequested = false;
+    private volatile boolean pauseRequested = false;
     private volatile int currentPercent = 0;
     private volatile Thread workerThread;
+    private static volatile boolean serviceActive = false;
+    private SharedPreferences prefs;
 
     private Uri destinationTree;
     private Uri courseTarget;
@@ -49,16 +56,39 @@ public class DownloadService extends Service {
     public void onCreate() {
         super.onCreate();
         createChannel();
+        prefs = getSharedPreferences(LoginActivity.PREFS, MODE_PRIVATE);
+    }
+
+    public static boolean isRunning() {
+        return serviceActive;
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+        String action = intent == null ? null : intent.getAction();
+
+        if (ACTION_PAUSE.equals(action)) {
+            if (workerThread != null && workerThread.isAlive()) {
+                pauseRequested = true;
+                cancelRequested = true;
+                prefs.edit().putString("job_state", "pausing").apply();
+                update(
+                        currentPercent,
+                        "Pausing download…",
+                        "Your current partial file will be kept for Resume."
+                );
+            }
+            return START_NOT_STICKY;
+        }
+
+        if (ACTION_STOP.equals(action)) {
+            pauseRequested = false;
             cancelRequested = true;
+            prefs.edit().putString("job_state", "stopping").apply();
             update(
                     currentPercent,
                     "Stopping download…",
-                    "Finishing the current network/storage operation safely."
+                    "Completed files will stay saved."
             );
             return START_NOT_STICKY;
         }
@@ -67,33 +97,140 @@ public class DownloadService extends Service {
             return START_NOT_STICKY;
         }
 
-        cancelRequested = false;
-        currentPercent = 0;
+        String courseUrl;
+        String cookies;
+        String destinationUri;
+        int modules;
+        boolean fallbackArabic;
+        boolean scanPdfs;
 
-        String courseUrl = intent.getStringExtra("course_url");
-        String cookies = intent.getStringExtra("cookies");
-        String destinationUri = intent.getStringExtra("destination_uri");
-        int modules = intent.getIntExtra("modules", 0);
-        boolean fallbackArabic = intent.getBooleanExtra("fallback_arabic", true);
-        boolean scanPdfs = intent.getBooleanExtra("scan_pdfs", true);
+        if (ACTION_RESUME.equals(action)) {
+            courseUrl = prefs.getString("job_course_url", "");
+            cookies = prefs.getString(LoginActivity.COOKIE_KEY, "");
+            destinationUri = prefs.getString("job_destination_uri", "");
+            modules = prefs.getInt("job_modules", 0);
+            fallbackArabic = prefs.getBoolean("job_fallback_arabic", true);
+            scanPdfs = prefs.getBoolean("job_scan_pdfs", true);
+
+            if (courseUrl.isEmpty() || cookies.isEmpty() || destinationUri.isEmpty()) {
+                return START_NOT_STICKY;
+            }
+
+            currentPercent = prefs.getInt("job_percent", 0);
+        } else {
+            if (intent == null) return START_NOT_STICKY;
+
+            courseUrl = intent.getStringExtra("course_url");
+            cookies = intent.getStringExtra("cookies");
+            destinationUri = intent.getStringExtra("destination_uri");
+            modules = intent.getIntExtra("modules", 0);
+            fallbackArabic = intent.getBooleanExtra("fallback_arabic", true);
+            scanPdfs = intent.getBooleanExtra("scan_pdfs", true);
+            currentPercent = 0;
+
+            if (courseUrl == null || cookies == null || destinationUri == null) {
+                return START_NOT_STICKY;
+            }
+
+            saveJob(
+                    courseUrl,
+                    destinationUri,
+                    modules,
+                    fallbackArabic,
+                    scanPdfs
+            );
+        }
+
+        cancelRequested = false;
+        pauseRequested = false;
+        serviceActive = true;
+        prefs.edit().putString("job_state", "running").apply();
 
         destinationTree = Uri.parse(destinationUri);
 
         startForeground(
                 NOTIFICATION_ID,
-                buildNotification("Preparing course…", 0, false)
+                buildNotification("Preparing course…", currentPercent, false)
         );
 
+        final String finalCourseUrl = courseUrl;
+        final String finalCookies = cookies;
+        final int finalModules = modules;
+        final boolean finalFallbackArabic = fallbackArabic;
+        final boolean finalScanPdfs = scanPdfs;
+
         workerThread = new Thread(() -> runTask(
-                courseUrl,
-                cookies,
-                modules,
-                fallbackArabic,
-                scanPdfs
-        ));
+                finalCourseUrl,
+                finalCookies,
+                finalModules,
+                finalFallbackArabic,
+                finalScanPdfs
+        ), "CourseDownloadWorker");
         workerThread.start();
 
         return START_NOT_STICKY;
+    }
+
+    private void saveJob(
+            String courseUrl,
+            String destinationUri,
+            int modules,
+            boolean fallbackArabic,
+            boolean scanPdfs
+    ) {
+        prefs.edit()
+                .putString("job_course_url", courseUrl)
+                .putString("job_destination_uri", destinationUri)
+                .putInt("job_modules", modules)
+                .putBoolean("job_fallback_arabic", fallbackArabic)
+                .putBoolean("job_scan_pdfs", scanPdfs)
+                .putInt("job_percent", 0)
+                .putString("job_status", "Preparing course…")
+                .putString("job_detail", "")
+                .putString("job_state", "running")
+                .apply();
+    }
+
+    private String slugFrom(String courseUrl) {
+        String value = courseUrl == null ? "" : courseUrl.trim();
+
+        int marker = value.indexOf("/learn/");
+        if (marker >= 0) {
+            String rest = value.substring(marker + 7);
+
+            int slash = rest.indexOf('/');
+            if (slash >= 0) rest = rest.substring(0, slash);
+
+            int question = rest.indexOf('?');
+            if (question >= 0) rest = rest.substring(0, question);
+
+            int hash = rest.indexOf('#');
+            if (hash >= 0) rest = rest.substring(0, hash);
+
+            if (!rest.isEmpty()) return rest;
+        }
+
+        while (value.endsWith("/")) {
+            value = value.substring(0, value.length() - 1);
+        }
+
+        int slash = value.lastIndexOf('/');
+        return slash >= 0 ? value.substring(slash + 1) : value;
+    }
+
+    private void deletePartialFiles(File root) {
+        if (root == null || !root.exists()) return;
+
+        if (root.isDirectory()) {
+            File[] children = root.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deletePartialFiles(child);
+                }
+            }
+        } else if (root.getName().endsWith(".part")) {
+            root.delete();
+        }
     }
 
     public class ProgressCallback {
@@ -146,12 +283,23 @@ public class DownloadService extends Service {
         File courseDir = null;
 
         try {
-            update(0, "Preparing course…", "Starting download engine");
+            update(
+                    Math.max(0, currentPercent),
+                    currentPercent > 0 ? "Resuming course…" : "Preparing course…",
+                    currentPercent > 0
+                            ? "Checking completed and partial files."
+                            : "Starting download engine"
+            );
 
             File engine = getExternalFilesDir("engine");
             if (engine == null) {
                 throw new IllegalStateException("App storage is unavailable.");
             }
+
+            courseDir = new File(
+                    new File(engine, "courses"),
+                    slugFrom(courseUrl)
+            );
 
             Python py = Python.getInstance();
             PyObject backend = py.getModule("backend");
@@ -173,7 +321,6 @@ public class DownloadService extends Service {
             JSONObject result = new JSONObject(resultObject.toString());
             courseDir = new File(result.getString("course_dir"));
 
-            // Catch generated support files which aren't normal HTTP download tasks.
             update(95, "Finalizing files…", "Checking course folder");
             syncDirectory(courseDir, courseTarget);
 
@@ -189,24 +336,80 @@ public class DownloadService extends Service {
                 deleteRecursively(courseDir);
             }
 
-            complete(true, "Download complete", summary, 100);
+            prefs.edit()
+                    .putString("job_state", "complete")
+                    .putInt("job_percent", 100)
+                    .putString("job_status", "Download complete")
+                    .putString("job_detail", summary)
+                    .apply();
+
+            complete(true, false, "Download complete", summary, 100);
 
         } catch (Exception e) {
-            if (cancelRequested) {
+            if (cancelRequested && pauseRequested) {
+                prefs.edit()
+                        .putString("job_state", "paused")
+                        .putInt("job_percent", currentPercent)
+                        .putString("job_status", "Download paused")
+                        .putString(
+                                "job_detail",
+                                "Tap Resume to continue from the saved partial file."
+                        )
+                        .apply();
+
                 complete(
                         false,
-                        "Download stopped",
-                        "Downloaded files already saved will remain. Start again to continue.",
+                        true,
+                        "Download paused",
+                        "Tap Resume to continue from " + currentPercent + "%.",
                         currentPercent
                 );
+
+            } else if (cancelRequested) {
+                deletePartialFiles(courseDir);
+
+                prefs.edit()
+                        .putString("job_state", "stopped")
+                        .putInt("job_percent", currentPercent)
+                        .putString("job_status", "Download stopped")
+                        .putString(
+                                "job_detail",
+                                "Completed files remain saved."
+                        )
+                        .apply();
+
+                complete(
+                        false,
+                        false,
+                        "Download stopped",
+                        "Completed files already saved will remain.",
+                        currentPercent
+                );
+
             } else {
                 String message = e.getMessage();
                 if (message == null || message.trim().isEmpty()) {
                     message = e.getClass().getSimpleName();
                 }
-                complete(false, "Download failed", message, currentPercent);
+
+                prefs.edit()
+                        .putString("job_state", "failed")
+                        .putInt("job_percent", currentPercent)
+                        .putString("job_status", "Download failed")
+                        .putString("job_detail", message)
+                        .apply();
+
+                complete(
+                        false,
+                        false,
+                        "Download failed",
+                        message,
+                        currentPercent
+                );
             }
+
         } finally {
+            serviceActive = false;
             stopForeground(false);
             workerThread = null;
             stopSelf();
@@ -222,6 +425,18 @@ public class DownloadService extends Service {
     private void update(int percent, String status, String detail) {
         currentPercent = Math.max(0, Math.min(100, percent));
 
+        String state = prefs.getString("job_state", "running");
+        if (!"pausing".equals(state) && !"stopping".equals(state)) {
+            state = "running";
+        }
+
+        prefs.edit()
+                .putString("job_state", state)
+                .putInt("job_percent", currentPercent)
+                .putString("job_status", status)
+                .putString("job_detail", detail == null ? "" : detail)
+                .apply();
+
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.notify(
                 NOTIFICATION_ID,
@@ -234,11 +449,13 @@ public class DownloadService extends Service {
         i.putExtra(EXTRA_DETAIL, detail);
         i.putExtra(EXTRA_PERCENT, currentPercent);
         i.putExtra(EXTRA_DONE, false);
+        i.putExtra(EXTRA_PAUSED, false);
         sendBroadcast(i);
     }
 
     private void complete(
             boolean success,
+            boolean paused,
             String status,
             String summary,
             int percent
@@ -256,7 +473,8 @@ public class DownloadService extends Service {
         i.putExtra(EXTRA_STATUS, status);
         i.putExtra(EXTRA_DETAIL, summary);
         i.putExtra(EXTRA_PERCENT, currentPercent);
-        i.putExtra(EXTRA_DONE, true);
+        i.putExtra(EXTRA_DONE, !paused);
+        i.putExtra(EXTRA_PAUSED, paused);
         i.putExtra(EXTRA_SUCCESS, success);
         i.putExtra(EXTRA_SUMMARY, summary);
         sendBroadcast(i);
@@ -284,36 +502,54 @@ public class DownloadService extends Service {
                 ? new Notification.Builder(this, CHANNEL)
                 : new Notification.Builder(this);
 
-        builder.setContentTitle(done
-                        ? "Course Manager"
-                        : "Course Manager · " + percent + "%")
+        builder.setContentTitle(
+                        done
+                                ? "Course Manager"
+                                : "Course Manager · " + percent + "%"
+                )
                 .setContentText(text)
-                .setSmallIcon(done
-                        ? android.R.drawable.stat_sys_download_done
-                        : android.R.drawable.stat_sys_download)
+                .setSmallIcon(
+                        done
+                                ? android.R.drawable.stat_sys_download_done
+                                : android.R.drawable.stat_sys_download
+                )
                 .setOngoing(!done)
                 .setOnlyAlertOnce(true);
 
         if (!done) {
             builder.setProgress(100, percent, false);
 
-            Intent stop = new Intent(this, DownloadService.class);
-            stop.setAction(ACTION_STOP);
-
-            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= 23) {
-                flags |= PendingIntent.FLAG_IMMUTABLE;
+                pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
             }
 
+            Intent pause = new Intent(this, DownloadService.class);
+            pause.setAction(ACTION_PAUSE);
+            PendingIntent pauseIntent = PendingIntent.getService(
+                    this,
+                    76,
+                    pause,
+                    pendingFlags
+            );
+
+            Intent stop = new Intent(this, DownloadService.class);
+            stop.setAction(ACTION_STOP);
             PendingIntent stopIntent = PendingIntent.getService(
                     this,
                     77,
                     stop,
-                    flags
+                    pendingFlags
             );
 
             builder.addAction(
                     android.R.drawable.ic_media_pause,
+                    "Pause",
+                    pauseIntent
+            );
+
+            builder.addAction(
+                    android.R.drawable.ic_menu_close_clear_cancel,
                     "Stop",
                     stopIntent
             );
