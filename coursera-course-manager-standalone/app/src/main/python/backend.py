@@ -478,47 +478,29 @@ def _download_tasks(tasks, reporter):
         )
 
         display = filename.name
-
         if filename.parent.name:
-            display = (
-                filename.parent.name +
-                " / " +
-                filename.name
-            )
+            display = filename.parent.name + " / " + filename.name
 
-        if (
-            filename.exists()
-            and filename.stat().st_size > 0
-        ):
+        if filename.exists() and filename.stat().st_size > 0:
             reporter.completed(filename)
-
             reporter.progress(
-                10 + (
-                    70 *
-                    ((index + 1) / total)
-                ),
+                10 + (70 * ((index + 1) / total)),
                 f"Downloading {index + 1}/{total}",
                 display,
             )
-
             continue
 
-        part = filename.with_name(
-            filename.name + ".part"
-        )
-
-        if part.exists():
-            try:
-                part.unlink()
-            except OSError:
-                pass
-
+        part = filename.with_name(filename.name + ".part")
         last_error = None
 
-        for attempt in range(3):
+        for attempt in range(4):
             reporter.check_cancel()
 
-            bytes_done = 0
+            resume_from = part.stat().st_size if part.exists() else 0
+            headers = {}
+
+            if resume_from > 0:
+                headers["Range"] = f"bytes={resume_from}-"
 
             try:
                 with session.get(
@@ -526,20 +508,53 @@ def _download_tasks(tasks, reporter):
                     stream=True,
                     timeout=(15, 45),
                     allow_redirects=True,
+                    headers=headers,
                 ) as response:
+
+                    # If the server accepts Range, continue appending.
+                    # If it ignores Range and returns 200, restart only this file.
+                    if resume_from > 0 and response.status_code == 206:
+                        mode = "ab"
+                        bytes_done = resume_from
+
+                        content_range = response.headers.get("content-range", "")
+                        m = re.search(r"/(\d+)$", content_range)
+
+                        if m:
+                            bytes_total = int(m.group(1))
+                        else:
+                            remaining = int(response.headers.get("content-length") or 0)
+                            bytes_total = resume_from + remaining if remaining else 0
+
+                    elif resume_from > 0 and response.status_code == 416:
+                        # A stale partial file: restart this file cleanly.
+                        try:
+                            part.unlink()
+                        except OSError:
+                            pass
+                        continue
+
+                    else:
+                        response.raise_for_status()
+                        mode = "wb"
+                        bytes_done = 0
+
+                        if resume_from > 0:
+                            try:
+                                part.unlink()
+                            except OSError:
+                                pass
+
+                        try:
+                            bytes_total = int(
+                                response.headers.get("content-length") or 0
+                            )
+                        except Exception:
+                            bytes_total = 0
 
                     response.raise_for_status()
 
-                    try:
-                        bytes_total = int(
-                            response.headers.get(
-                                "content-length"
-                            ) or 0
-                        )
-                    except Exception:
-                        bytes_total = 0
-
-                    with open(part, "wb") as out:
+                    with open(part, mode) as out:
                         last_update = 0.0
 
                         for chunk in response.iter_content(
@@ -554,35 +569,34 @@ def _download_tasks(tasks, reporter):
                             bytes_done += len(chunk)
 
                             now = time.monotonic()
-
                             if now - last_update >= 0.20:
-                                if bytes_total > 0:
-                                    file_fraction = min(
-                                        1.0,
-                                        bytes_done / bytes_total,
-                                    )
-                                else:
-                                    file_fraction = 0.0
+                                file_fraction = (
+                                    min(1.0, bytes_done / bytes_total)
+                                    if bytes_total > 0
+                                    else 0.0
+                                )
 
                                 overall_fraction = (
                                     index + file_fraction
                                 ) / total
 
-                                percent = (
-                                    10 +
-                                    (70 * overall_fraction)
-                                )
+                                percent = 10 + (70 * overall_fraction)
 
                                 if bytes_total > 0:
                                     mb_done = bytes_done / 1048576
                                     mb_total = bytes_total / 1048576
-
                                     detail = (
                                         f"{display} · "
                                         f"{mb_done:.1f}/{mb_total:.1f} MB"
                                     )
                                 else:
-                                    detail = display
+                                    detail = (
+                                        f"{display} · "
+                                        f"{bytes_done / 1048576:.1f} MB"
+                                    )
+
+                                if resume_from > 0:
+                                    detail += " · Resumed"
 
                                 reporter.progress(
                                     percent,
@@ -594,18 +608,11 @@ def _download_tasks(tasks, reporter):
 
                 reporter.check_cancel()
 
-                os.replace(
-                    part,
-                    filename,
-                )
-
+                os.replace(part, filename)
                 reporter.completed(filename)
 
                 reporter.progress(
-                    10 + (
-                        70 *
-                        ((index + 1) / total)
-                    ),
+                    10 + (70 * ((index + 1) / total)),
                     f"Downloading {index + 1}/{total}",
                     display,
                 )
@@ -614,36 +621,30 @@ def _download_tasks(tasks, reporter):
                 break
 
             except RuntimeError as exc:
+                # Pause/stop is intentional: preserve the .part file so Resume
+                # can continue from its current byte offset.
                 if str(exc) == _CANCEL_TOKEN:
-                    try:
-                        part.unlink()
-                    except OSError:
-                        pass
                     raise
-
                 last_error = exc
 
             except Exception as exc:
                 last_error = exc
 
-            try:
-                part.unlink()
-            except OSError:
-                pass
+            if attempt < 3:
+                current_partial = part.stat().st_size if part.exists() else 0
+                suffix = (
+                    f" · {current_partial / 1048576:.1f} MB saved"
+                    if current_partial > 0
+                    else ""
+                )
 
-            if attempt < 2:
                 reporter.progress(
-                    10 + (
-                        70 *
-                        (index / total)
-                    ),
+                    10 + (70 * (index / total)),
                     f"Retrying {index + 1}/{total}",
-                    display,
+                    display + suffix,
                 )
 
-                time.sleep(
-                    1.5 * (attempt + 1)
-                )
+                time.sleep(1.5 * (attempt + 1))
 
         if last_error is not None:
             raise last_error
