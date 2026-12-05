@@ -405,7 +405,7 @@ public class MainActivity extends Activity {
         content.addView(accountCard);
         accountCard.addView(UiKit.title(this,"Coursera account",17));
 
-        String cookies = getSharedPreferences(LoginActivity.PREFS,MODE_PRIVATE).getString(LoginActivity.COOKIE_KEY,"");
+        String cookies = SecureSession.load(this);
         TextView accountState = UiKit.body(this,cookies != null && cookies.contains("\tCAUTH\t") ? "Connected ✓" : "Not connected",13);
         accountState.setTextColor(cookies != null && cookies.contains("\tCAUTH\t") ? Color.rgb(52,199,89) : Color.rgb(255,149,0));
         LinearLayout.LayoutParams asp = UiKit.full(this);
