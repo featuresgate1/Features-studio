@@ -39,6 +39,7 @@ public final class AppStore {
             String title,
             String courseUrl,
             String destinationUri,
+            String secondaryDestinationUri,
             JSONArray selectedModules,
             String subtitleMode,
             boolean fallbackArabic,
@@ -52,6 +53,7 @@ public final class AppStore {
             job.put("title", title == null || title.isEmpty() ? "Coursera course" : title);
             job.put("course_url", courseUrl);
             job.put("destination_uri", destinationUri);
+            job.put("secondary_destination_uri", secondaryDestinationUri == null ? "" : secondaryDestinationUri);
             job.put("selected_modules", selectedModules == null ? new JSONArray() : selectedModules);
             job.put("subtitle_mode", subtitleMode);
             job.put("fallback_arabic", fallbackArabic);
