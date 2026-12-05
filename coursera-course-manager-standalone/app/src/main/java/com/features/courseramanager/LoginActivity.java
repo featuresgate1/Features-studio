@@ -29,7 +29,8 @@ public class LoginActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle state) {
-        super.onCreate(state);\n        UiKit.applyTheme(this);
+        super.onCreate(state);
+        UiKit.applyTheme(this);
         getWindow().setStatusBarColor(UiKit.BG);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
 
