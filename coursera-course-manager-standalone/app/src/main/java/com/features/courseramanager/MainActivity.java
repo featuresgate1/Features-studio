@@ -15,7 +15,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
-import android.widget.ScrollView;
+import android.widget.ScrollView;\nimport android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -413,6 +413,29 @@ public class MainActivity extends Activity {
         Button account = UiKit.secondaryButton(this,"Manage Coursera account");
         account.setOnClickListener(v -> startActivity(new Intent(this,LoginActivity.class)));
         accountCard.addView(account);
+
+        LinearLayout appearance = UiKit.card(this);
+        LinearLayout.LayoutParams appearanceLp = UiKit.full(this);
+        appearanceLp.setMargins(0,UiKit.dp(this,14),0,0);
+        content.addView(appearance,appearanceLp);
+        appearance.addView(UiKit.title(this,"Appearance",17));
+
+        Switch darkMode = new Switch(this);
+        darkMode.setText("Dark Mode");
+        darkMode.setTextColor(UiKit.TEXT);
+        darkMode.setTextSize(14);
+        darkMode.setChecked(UiKit.isDark(this));
+        darkMode.setOnCheckedChangeListener((buttonView,isChecked) -> {
+            getSharedPreferences("course_manager_ui",MODE_PRIVATE)
+                    .edit()
+                    .putBoolean("dark_mode",isChecked)
+                    .apply();
+            UiKit.applyTheme(this);
+            recreate();
+        });
+        LinearLayout.LayoutParams darkLp = UiKit.full(this);
+        darkLp.setMargins(0,UiKit.dp(this,7),0,0);
+        appearance.addView(darkMode,darkLp);
 
         long bytes = 0;
         List<JSONObject> library = AppStore.library(this);
