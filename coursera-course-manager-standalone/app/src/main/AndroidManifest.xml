@@ -14,10 +14,13 @@
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false">
 
+        <activity android:name=".CourseDetailActivity" />
+        <activity android:name=".AddCourseActivity" />
         <activity android:name=".LoginActivity" />
+        <activity android:name=".MainActivity" />
 
         <activity
-            android:name=".MainActivity"
+            android:name=".SplashActivity"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
