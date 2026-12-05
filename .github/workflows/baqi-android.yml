@@ -2,7 +2,7 @@ name: BAQI Android 5.2
 on:
   push:
     branches: [baqi-v4]
-    paths: ['baqi/android/**']
+    paths: ['baqi/android/**', '.github/workflows/baqi-android.yml', 'baqi/index.html']
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,8 +15,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Install required Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
