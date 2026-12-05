@@ -148,7 +148,7 @@ public final class AppStore {
             Context c,
             JSONObject job,
             String slug,
-            JSONArray videos,
+            JSONArray files,
             int videoCount,
             int englishCount,
             int arabicCount,
@@ -172,7 +172,7 @@ public final class AppStore {
             course.put("slug", slug);
             course.put("course_url", job.optString("course_url"));
             course.put("destination_uri", job.optString("destination_uri"));
-            course.put("videos", videos == null ? new JSONArray() : videos);
+            course.put("files", files == null ? new JSONArray() : files);
             course.put("video_count", videoCount);
             course.put("english_count", englishCount);
             course.put("arabic_count", arabicCount);
