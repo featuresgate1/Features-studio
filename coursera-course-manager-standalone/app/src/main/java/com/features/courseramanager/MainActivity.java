@@ -309,19 +309,40 @@ public class MainActivity extends Activity {
             cp.setMargins(0,UiKit.dp(this,12),0,0);
             content.addView(card,cp);
 
-            card.addView(UiKit.title(this,course.optString("title","Course"),17));
+            LinearLayout top = new LinearLayout(this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            card.addView(top,UiKit.full(this));
+
+            TextView badge = UiKit.pill(this,"OFFLINE",UiKit.SUCCESS,Color.argb(28,34,197,94));
+            top.addView(badge,new LinearLayout.LayoutParams(-2,-2));
+
+            TextView sizePill = UiKit.pill(
+                    this,
+                    AppStore.formatBytes(course.optLong("bytes",0)),
+                    UiKit.ACCENT,
+                    Color.argb(24,22,112,255)
+            );
+            LinearLayout.LayoutParams sizeLp = new LinearLayout.LayoutParams(-2,-2);
+            sizeLp.setMargins(UiKit.dp(this,7),0,0,0);
+            top.addView(sizePill,sizeLp);
+
+            TextView courseTitle = UiKit.title(this,course.optString("title","Course"),19);
+            LinearLayout.LayoutParams ctlp = UiKit.full(this);
+            ctlp.setMargins(0,UiKit.dp(this,12),0,0);
+            card.addView(courseTitle,ctlp);
+
             TextView meta = UiKit.body(
                     this,
-                    course.optInt("video_count",0) + " lessons · " +
-                    AppStore.formatBytes(course.optLong("bytes",0)) + " · " +
-                    course.optInt("arabic_count",0) + " AR subtitles",
+                    course.optInt("video_count",0) + " lessons  ·  " +
+                    course.optInt("arabic_count",0) + " Arabic subtitles",
                     12
             );
             LinearLayout.LayoutParams mp = UiKit.full(this);
             mp.setMargins(0,UiKit.dp(this,4),0,UiKit.dp(this,9));
             card.addView(meta,mp);
 
-            Button open = UiKit.secondaryButton(this,"Open course");
+            Button open = UiKit.primaryButton(this,"Continue learning  →");
             open.setOnClickListener(v -> {
                 Intent i = new Intent(this,CourseDetailActivity.class);
                 i.putExtra(CourseDetailActivity.EXTRA_JOB_ID,course.optString("job_id"));
@@ -362,10 +383,30 @@ public class MainActivity extends Activity {
         String state = job.optString("state","queued");
         int percent = job.optInt("progress",0);
 
-        TextView title = UiKit.title(this,job.optString("title","Course"),17);
-        card.addView(title);
+        LinearLayout cardTop = new LinearLayout(this);
+        cardTop.setOrientation(LinearLayout.HORIZONTAL);
+        cardTop.setGravity(Gravity.CENTER_VERTICAL);
+        card.addView(cardTop,UiKit.full(this));
 
-        TextView status = UiKit.body(this,stateLabel(state) + " · " + percent + "%",13);
+        TextView statePill = UiKit.pill(
+                this,
+                stateLabel(state).toUpperCase(),
+                "completed".equals(state) ? UiKit.SUCCESS : UiKit.ACCENT,
+                "completed".equals(state) ? Color.argb(28,34,197,94) : Color.argb(24,22,112,255)
+        );
+        cardTop.addView(statePill,new LinearLayout.LayoutParams(-2,-2));
+
+        TextView percentPill = UiKit.pill(this,percent + "%",UiKit.TEXT,UiKit.SOFT);
+        LinearLayout.LayoutParams pplp = new LinearLayout.LayoutParams(-2,-2);
+        pplp.setMargins(UiKit.dp(this,7),0,0,0);
+        cardTop.addView(percentPill,pplp);
+
+        TextView title = UiKit.title(this,job.optString("title","Course"),18);
+        LinearLayout.LayoutParams titleCardLp = UiKit.full(this);
+        titleCardLp.setMargins(0,UiKit.dp(this,11),0,0);
+        card.addView(title,titleCardLp);
+
+        TextView status = UiKit.body(this,stateLabel(state) + " · " + percent + "%",12);
         LinearLayout.LayoutParams slp = UiKit.full(this);
         slp.setMargins(0,UiKit.dp(this,4),0,UiKit.dp(this,8));
         card.addView(status,slp);
