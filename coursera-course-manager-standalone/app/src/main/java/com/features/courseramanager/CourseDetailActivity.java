@@ -1,7 +1,9 @@
 package com.features.courseramanager;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.net.Uri;
+import android.graphics.Color;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.Button;
@@ -109,6 +111,13 @@ public class CourseDetailActivity extends Activity {
         LinearLayout.LayoutParams hLp = UiKit.full(this);
         hLp.setMargins(0,UiKit.dp(this,8),0,0);
         playerCard.addView(hint,hLp);
+
+        Button deleteCourse = UiKit.secondaryButton(this,"Delete downloaded course");
+        deleteCourse.setTextColor(Color.rgb(255,59,48));
+        LinearLayout.LayoutParams deleteLp = UiKit.full(this);
+        deleteLp.setMargins(0,UiKit.dp(this,12),0,0);
+        root.addView(deleteCourse,deleteLp);
+        deleteCourse.setOnClickListener(v -> confirmDelete());
 
         TextView lessonsTitle = UiKit.title(this,"Lessons",19);
         LinearLayout.LayoutParams ltLp = UiKit.full(this);
@@ -270,6 +279,39 @@ public class CourseDetailActivity extends Activity {
                 .replaceAll("\\.(mp4|srt)$","")
                 .replace('_',' ')
                 .replace('-',' ');
+    }
+
+    private void confirmDelete() {
+        new AlertDialog.Builder(this)
+                .setTitle("Delete course?")
+                .setMessage("This removes the downloaded course folder from the selected storage location and removes it from your Library.")
+                .setNegativeButton("Keep",null)
+                .setPositiveButton("Delete",(dialog,which) -> deleteCourse())
+                .show();
+    }
+
+    private void deleteCourse() {
+        savePosition();
+
+        String tree = course.optString("destination_uri","");
+        String slug = course.optString("slug","");
+
+        new Thread(() -> {
+            boolean removed = StorageOps.deleteCourse(this,tree,slug);
+
+            if (removed) {
+                AppStore.removeLibraryCourse(this,jobId);
+            }
+
+            runOnUiThread(() -> {
+                if (removed) {
+                    android.widget.Toast.makeText(this,"Course deleted.",android.widget.Toast.LENGTH_SHORT).show();
+                    finish();
+                } else {
+                    android.widget.Toast.makeText(this,"Could not delete the course folder. Check storage access.",android.widget.Toast.LENGTH_LONG).show();
+                }
+            });
+        },"DeleteCourse").start();
     }
 
     @Override
