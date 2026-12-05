@@ -7,7 +7,6 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.ContentResolver;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -17,46 +16,49 @@ import android.provider.DocumentsContract;
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.OutputStream;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 
 public class DownloadService extends Service {
-    public static final String ACTION_PROGRESS = "com.features.courseramanager.PROGRESS";
-    public static final String ACTION_STOP = "com.features.courseramanager.STOP_DOWNLOAD";
-    public static final String ACTION_PAUSE = "com.features.courseramanager.PAUSE_DOWNLOAD";
-    public static final String ACTION_RESUME = "com.features.courseramanager.RESUME_DOWNLOAD";
+    public static final String ACTION_PROCESS_QUEUE = "com.features.courseramanager.PROCESS_QUEUE";
+    public static final String ACTION_PAUSE_JOB = "com.features.courseramanager.PAUSE_JOB";
+    public static final String ACTION_CANCEL_JOB = "com.features.courseramanager.CANCEL_JOB";
+    public static final String ACTION_RESUME_JOB = "com.features.courseramanager.RESUME_JOB";
+    public static final String ACTION_PROGRESS = "com.features.courseramanager.V3_PROGRESS";
 
+    public static final String EXTRA_JOB_ID = "job_id";
     public static final String EXTRA_STATUS = "status";
     public static final String EXTRA_DETAIL = "detail";
     public static final String EXTRA_PERCENT = "percent";
-    public static final String EXTRA_DONE = "done";
-    public static final String EXTRA_SUCCESS = "success";
-    public static final String EXTRA_PAUSED = "paused";
-    public static final String EXTRA_SUMMARY = "summary";
+    public static final String EXTRA_STATE = "state";
 
-    private static final String CHANNEL = "course_downloads";
-    private static final int NOTIFICATION_ID = 41;
+    private static final String CHANNEL = "course_downloads_v3";
+    private static final int NOTIFICATION_ID = 3041;
+
+    private static volatile boolean serviceActive = false;
 
     private volatile boolean cancelRequested = false;
     private volatile boolean pauseRequested = false;
-    private volatile int currentPercent = 0;
-    private volatile Thread workerThread;
-    private static volatile boolean serviceActive = false;
-    private SharedPreferences prefs;
+    private volatile String currentJobId = "";
+    private volatile Thread worker;
 
+    private JSONObject currentJob;
     private Uri destinationTree;
     private Uri courseTarget;
+    private File currentCourseDir;
+    private JSONArray currentVideoUris = new JSONArray();
+    private final Set<String> exported = new HashSet<>();
 
     @Override
     public void onCreate() {
         super.onCreate();
         createChannel();
-        prefs = getSharedPreferences(LoginActivity.PREFS, MODE_PRIVATE);
     }
 
     public static boolean isRunning() {
@@ -65,241 +67,101 @@ public class DownloadService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        String action = intent == null ? null : intent.getAction();
+        String action = intent == null ? ACTION_PROCESS_QUEUE : intent.getAction();
+        String jobId = intent == null ? "" : intent.getStringExtra(EXTRA_JOB_ID);
 
-        if (ACTION_PAUSE.equals(action)) {
-            if (workerThread != null && workerThread.isAlive()) {
+        if (ACTION_PAUSE_JOB.equals(action)) {
+            if (jobId != null && jobId.equals(currentJobId)) {
                 pauseRequested = true;
                 cancelRequested = true;
-                prefs.edit().putString("job_state", "pausing").apply();
-                update(
-                        currentPercent,
-                        "Pausing download…",
-                        "Your current partial file will be kept for Resume."
-                );
+                AppStore.updateJob(this,jobId,"pausing",-1,"Pausing…","The partial file will be kept for Resume.");
             }
             return START_NOT_STICKY;
         }
 
-        if (ACTION_STOP.equals(action)) {
-            pauseRequested = false;
-            cancelRequested = true;
-            prefs.edit().putString("job_state", "stopping").apply();
-            update(
-                    currentPercent,
-                    "Stopping download…",
-                    "Completed files will stay saved."
-            );
+        if (ACTION_CANCEL_JOB.equals(action)) {
+            if (jobId != null && jobId.equals(currentJobId)) {
+                pauseRequested = false;
+                cancelRequested = true;
+                AppStore.updateJob(this,jobId,"cancelling",-1,"Cancelling…","Completed files will remain saved.");
+            } else if (jobId != null && !jobId.isEmpty()) {
+                AppStore.updateJob(this,jobId,"cancelled",-1,"Cancelled","Removed from the queue.");
+            }
+            broadcast(jobId,0,"cancelled","Cancelled","");
             return START_NOT_STICKY;
         }
 
-        if (workerThread != null && workerThread.isAlive()) {
-            return START_NOT_STICKY;
+        if (ACTION_RESUME_JOB.equals(action)) {
+            if (jobId != null && !jobId.isEmpty()) {
+                JSONObject job = AppStore.getJob(this,jobId);
+                if (job != null) {
+                    AppStore.updateJob(this,jobId,"queued",job.optInt("progress",0),"Queued to resume","Saved files and partial data will be reused.");
+                }
+            }
         }
 
-        String courseUrl;
-        String cookies;
-        String destinationUri;
-        int modules;
-        boolean fallbackArabic;
-        boolean scanPdfs;
+        if (worker != null && worker.isAlive()) return START_NOT_STICKY;
 
-        if (ACTION_RESUME.equals(action)) {
-            courseUrl = prefs.getString("job_course_url", "");
-            cookies = prefs.getString(LoginActivity.COOKIE_KEY, "");
-            destinationUri = prefs.getString("job_destination_uri", "");
-            modules = prefs.getInt("job_modules", 0);
-            fallbackArabic = prefs.getBoolean("job_fallback_arabic", true);
-            scanPdfs = prefs.getBoolean("job_scan_pdfs", true);
+        startForeground(NOTIFICATION_ID,buildNotification("Course Manager","Preparing download queue",0,false,""));
 
-            if (courseUrl.isEmpty() || cookies.isEmpty() || destinationUri.isEmpty()) {
-                return START_NOT_STICKY;
-            }
-
-            currentPercent = prefs.getInt("job_percent", 0);
-        } else {
-            if (intent == null) return START_NOT_STICKY;
-
-            courseUrl = intent.getStringExtra("course_url");
-            cookies = intent.getStringExtra("cookies");
-            destinationUri = intent.getStringExtra("destination_uri");
-            modules = intent.getIntExtra("modules", 0);
-            fallbackArabic = intent.getBooleanExtra("fallback_arabic", true);
-            scanPdfs = intent.getBooleanExtra("scan_pdfs", true);
-            currentPercent = 0;
-
-            if (courseUrl == null || cookies == null || destinationUri == null) {
-                return START_NOT_STICKY;
-            }
-
-            saveJob(
-                    courseUrl,
-                    destinationUri,
-                    modules,
-                    fallbackArabic,
-                    scanPdfs
-            );
-        }
-
-        cancelRequested = false;
-        pauseRequested = false;
         serviceActive = true;
-        prefs.edit().putString("job_state", "running").apply();
-
-        destinationTree = Uri.parse(destinationUri);
-
-        startForeground(
-                NOTIFICATION_ID,
-                buildNotification("Preparing course…", currentPercent, false)
-        );
-
-        final String finalCourseUrl = courseUrl;
-        final String finalCookies = cookies;
-        final int finalModules = modules;
-        final boolean finalFallbackArabic = fallbackArabic;
-        final boolean finalScanPdfs = scanPdfs;
-
-        workerThread = new Thread(() -> runTask(
-                finalCourseUrl,
-                finalCookies,
-                finalModules,
-                finalFallbackArabic,
-                finalScanPdfs
-        ), "CourseDownloadWorker");
-        workerThread.start();
-
+        worker = new Thread(this::processQueue,"CourseQueueWorker");
+        worker.start();
         return START_NOT_STICKY;
     }
 
-    private void saveJob(
-            String courseUrl,
-            String destinationUri,
-            int modules,
-            boolean fallbackArabic,
-            boolean scanPdfs
-    ) {
-        prefs.edit()
-                .putString("job_course_url", courseUrl)
-                .putString("job_destination_uri", destinationUri)
-                .putInt("job_modules", modules)
-                .putBoolean("job_fallback_arabic", fallbackArabic)
-                .putBoolean("job_scan_pdfs", scanPdfs)
-                .putInt("job_percent", 0)
-                .putString("job_status", "Preparing course…")
-                .putString("job_detail", "")
-                .putString("job_state", "running")
-                .apply();
-    }
+    private void processQueue() {
+        try {
+            while (true) {
+                JSONObject job = AppStore.nextQueued(this);
+                if (job == null) break;
 
-    private String slugFrom(String courseUrl) {
-        String value = courseUrl == null ? "" : courseUrl.trim();
+                currentJob = job;
+                currentJobId = job.optString("id");
+                AppStore.setActiveJob(this,currentJobId);
+                cancelRequested = false;
+                pauseRequested = false;
+                exported.clear();
+                currentVideoUris = new JSONArray();
 
-        int marker = value.indexOf("/learn/");
-        if (marker >= 0) {
-            String rest = value.substring(marker + 7);
-
-            int slash = rest.indexOf('/');
-            if (slash >= 0) rest = rest.substring(0, slash);
-
-            int question = rest.indexOf('?');
-            if (question >= 0) rest = rest.substring(0, question);
-
-            int hash = rest.indexOf('#');
-            if (hash >= 0) rest = rest.substring(0, hash);
-
-            if (!rest.isEmpty()) return rest;
-        }
-
-        while (value.endsWith("/")) {
-            value = value.substring(0, value.length() - 1);
-        }
-
-        int slash = value.lastIndexOf('/');
-        return slash >= 0 ? value.substring(slash + 1) : value;
-    }
-
-    private void deletePartialFiles(File root) {
-        if (root == null || !root.exists()) return;
-
-        if (root.isDirectory()) {
-            File[] children = root.listFiles();
-            if (children != null) {
-                for (File child : children) {
-                    deletePartialFiles(child);
-                }
+                boolean continueQueue = runJob(job);
+                if (!continueQueue) break;
             }
-        } else if (root.getName().endsWith(".part")) {
-            root.delete();
+        } finally {
+            serviceActive = false;
+            currentJobId = "";
+            currentJob = null;
+            AppStore.setActiveJob(this,"");
+            stopForeground(false);
+            stopSelf();
         }
     }
 
-    public class ProgressCallback {
-        public boolean isCancelled() {
-            return cancelRequested;
-        }
-
-        public void onCourseReady(String slug) throws Exception {
-            checkCancelled();
-
-            Uri root = rootDocumentUri(destinationTree);
-            Uri coursera = ensureDirectory(destinationTree, root, "Coursera");
-            courseTarget = ensureDirectory(destinationTree, coursera, slug);
-        }
-
-        public void onProgress(int percent, String status, String detail) {
-            if (cancelRequested) return;
-            update(percent, status, detail);
-        }
-
-        public void onFileComplete(String absolutePath, String relativePath) throws Exception {
-            checkCancelled();
-
-            if (courseTarget == null) {
-                throw new IllegalStateException("Destination folder is not ready.");
-            }
-
-            File source = new File(absolutePath);
-            if (!source.exists() || !source.isFile()) return;
-
-            Uri parent = courseTarget;
-            String[] parts = relativePath.replace("\\", "/").split("/");
-
-            for (int i = 0; i < parts.length - 1; i++) {
-                if (parts[i].isEmpty() || ".cache".equals(parts[i])) continue;
-                parent = ensureDirectory(destinationTree, parent, parts[i]);
-            }
-
-            copyFile(source, destinationTree, parent);
-        }
-    }
-
-    private void runTask(
-            String courseUrl,
-            String cookies,
-            int modules,
-            boolean fallbackArabic,
-            boolean scanPdfs
-    ) {
-        File courseDir = null;
+    private boolean runJob(JSONObject job) {
+        String id = job.optString("id");
+        String url = job.optString("course_url");
+        String destination = job.optString("destination_uri");
+        JSONArray selectedModules = job.optJSONArray("selected_modules");
+        String subtitleMode = job.optString("subtitle_mode","both");
+        boolean fallbackArabic = job.optBoolean("fallback_arabic",true);
+        boolean scanPdfs = job.optBoolean("scan_pdfs",true);
 
         try {
-            update(
-                    Math.max(0, currentPercent),
-                    currentPercent > 0 ? "Resuming course…" : "Preparing course…",
-                    currentPercent > 0
-                            ? "Checking completed and partial files."
-                            : "Starting download engine"
-            );
-
-            File engine = getExternalFilesDir("engine");
-            if (engine == null) {
-                throw new IllegalStateException("App storage is unavailable.");
+            String cookies = getSharedPreferences(LoginActivity.PREFS,MODE_PRIVATE)
+                    .getString(LoginActivity.COOKIE_KEY,"");
+            if (cookies == null || !cookies.contains("\tCAUTH\t")) {
+                throw new IllegalStateException("Coursera session expired. Reconnect your account and Resume.");
             }
 
-            courseDir = new File(
-                    new File(engine, "courses"),
-                    slugFrom(courseUrl)
-            );
+            destinationTree = Uri.parse(destination);
+            Uri root = rootDocumentUri(destinationTree);
+            Uri coursera = ensureDirectory(destinationTree,root,"Course Manager");
+
+            File engine = getExternalFilesDir("engine");
+            if (engine == null) throw new IllegalStateException("App storage unavailable.");
+
+            AppStore.updateJob(this,id,"running",job.optInt("progress",0),"Preparing course…","Connecting to Coursera.");
+            broadcastJob(job);
 
             Python py = Python.getInstance();
             PyObject backend = py.getModule("backend");
@@ -307,11 +169,12 @@ public class DownloadService extends Service {
 
             PyObject resultObject = backend.callAttr(
                     "run_download",
-                    courseUrl,
-                    modules,
+                    url,
+                    selectedModules == null ? "[]" : selectedModules.toString(),
                     cookies,
                     engine.getAbsolutePath(),
                     callback,
+                    subtitleMode,
                     fallbackArabic,
                     scanPdfs
             );
@@ -319,243 +182,201 @@ public class DownloadService extends Service {
             checkCancelled();
 
             JSONObject result = new JSONObject(resultObject.toString());
-            courseDir = new File(result.getString("course_dir"));
+            String slug = result.getString("slug");
+            currentCourseDir = new File(result.getString("course_dir"));
 
-            update(95, "Finalizing files…", "Checking course folder");
-            syncDirectory(courseDir, courseTarget);
+            if (courseTarget == null) {
+                courseTarget = ensureDirectory(destinationTree,coursera,slug);
+            }
 
+            updateProgress(97,"Finalizing…","Saving remaining course files.");
+            syncDirectory(currentCourseDir,courseTarget);
             checkCancelled();
 
+            long bytes = folderBytes(currentCourseDir);
             String summary =
                     result.optInt("videos") + " videos · " +
                     result.optInt("english_srt") + " EN · " +
                     result.optInt("arabic_srt") + " AR · " +
                     result.optInt("pdfs") + " PDFs";
 
-            if (courseDir.exists()) {
-                deleteRecursively(courseDir);
-            }
+            AppStore.addLibraryCourse(
+                    this,
+                    job,
+                    slug,
+                    currentVideoUris,
+                    result.optInt("videos"),
+                    result.optInt("english_srt"),
+                    result.optInt("arabic_srt"),
+                    result.optInt("pdfs"),
+                    bytes
+            );
 
-            prefs.edit()
-                    .putString("job_state", "complete")
-                    .putInt("job_percent", 100)
-                    .putString("job_status", "Download complete")
-                    .putString("job_detail", summary)
-                    .apply();
+            AppStore.updateJob(this,id,"completed",100,"Completed",summary);
+            broadcast(id,100,"completed","Completed",summary);
+            notifyState("Completed · " + job.optString("title"),summary,100,true,id);
 
-            complete(true, false, "Download complete", summary, 100);
+            deleteRecursively(currentCourseDir);
+            currentCourseDir = null;
+            courseTarget = null;
+            return true;
 
         } catch (Exception e) {
             if (cancelRequested && pauseRequested) {
-                prefs.edit()
-                        .putString("job_state", "paused")
-                        .putInt("job_percent", currentPercent)
-                        .putString("job_status", "Download paused")
-                        .putString(
-                                "job_detail",
-                                "Tap Resume to continue from the saved partial file."
-                        )
-                        .apply();
+                int p = job.optInt("progress",0);
+                JSONObject fresh = AppStore.getJob(this,id);
+                if (fresh != null) p = fresh.optInt("progress",p);
 
-                complete(
-                        false,
-                        true,
-                        "Download paused",
-                        "Tap Resume to continue from " + currentPercent + "%.",
-                        currentPercent
-                );
-
-            } else if (cancelRequested) {
-                deletePartialFiles(courseDir);
-
-                prefs.edit()
-                        .putString("job_state", "stopped")
-                        .putInt("job_percent", currentPercent)
-                        .putString("job_status", "Download stopped")
-                        .putString(
-                                "job_detail",
-                                "Completed files remain saved."
-                        )
-                        .apply();
-
-                complete(
-                        false,
-                        false,
-                        "Download stopped",
-                        "Completed files already saved will remain.",
-                        currentPercent
-                );
-
-            } else {
-                String message = e.getMessage();
-                if (message == null || message.trim().isEmpty()) {
-                    message = e.getClass().getSimpleName();
-                }
-
-                prefs.edit()
-                        .putString("job_state", "failed")
-                        .putInt("job_percent", currentPercent)
-                        .putString("job_status", "Download failed")
-                        .putString("job_detail", message)
-                        .apply();
-
-                complete(
-                        false,
-                        false,
-                        "Download failed",
-                        message,
-                        currentPercent
-                );
+                AppStore.updateJob(this,id,"paused",p,"Paused","Tap Resume to continue from saved files and partial data.");
+                broadcast(id,p,"paused","Paused","Tap Resume to continue.");
+                notifyState("Paused · " + job.optString("title"),"Tap Resume to continue",p,true,id);
+                return false;
             }
 
-        } finally {
-            serviceActive = false;
-            stopForeground(false);
-            workerThread = null;
-            stopSelf();
+            if (cancelRequested) {
+                if (currentCourseDir != null) deleteRecursively(currentCourseDir);
+                AppStore.updateJob(this,id,"cancelled",-1,"Cancelled","Completed exported files remain saved.");
+                broadcast(id,job.optInt("progress",0),"cancelled","Cancelled","Completed files remain saved.");
+                notifyState("Cancelled · " + job.optString("title"),"Completed files remain saved",job.optInt("progress",0),true,id);
+                return true;
+            }
+
+            String message = e.getMessage();
+            if (message == null || message.trim().isEmpty()) message = e.getClass().getSimpleName();
+            JSONObject fresh = AppStore.getJob(this,id);
+            int p = fresh == null ? 0 : fresh.optInt("progress",0);
+            AppStore.updateJob(this,id,"failed",p,"Failed",message);
+            broadcast(id,p,"failed","Failed",message);
+            notifyState("Failed · " + job.optString("title"),message,p,true,id);
+            return true;
         }
     }
 
-    private void checkCancelled() throws DownloadStoppedException {
-        if (cancelRequested) {
-            throw new DownloadStoppedException();
+    public class ProgressCallback {
+        public void onCourseReady(String slug) throws Exception {
+            checkCancelled();
+
+            Uri root = rootDocumentUri(destinationTree);
+            Uri coursera = ensureDirectory(destinationTree,root,"Course Manager");
+            courseTarget = ensureDirectory(destinationTree,coursera,slug);
+
+            File engine = getExternalFilesDir("engine");
+            currentCourseDir = engine == null ? null : new File(new File(engine,"courses"),slug);
+        }
+
+        public boolean isCancelled() {
+            return cancelRequested;
+        }
+
+        public void onProgress(int percent,String status,String detail) throws Exception {
+            checkCancelled();
+            updateProgress(percent,status,detail);
+        }
+
+        public void onFileComplete(String sourcePath,String relativePath) throws Exception {
+            checkCancelled();
+            if (currentCourseDir == null || courseTarget == null) return;
+
+            File source = new File(sourcePath);
+            if (!source.exists()) return;
+
+            Uri target = copyRelative(source,currentCourseDir,destinationTree,courseTarget);
+            if (target != null) {
+                exported.add(source.getCanonicalPath());
+                if (source.getName().toLowerCase().endsWith(".mp4")) {
+                    JSONObject video = new JSONObject();
+                    video.put("name",source.getName());
+                    video.put("relative_path",relativePath);
+                    video.put("uri",target.toString());
+                    currentVideoUris.put(video);
+                }
+            }
         }
     }
 
-    private void update(int percent, String status, String detail) {
-        currentPercent = Math.max(0, Math.min(100, percent));
-
-        String state = prefs.getString("job_state", "running");
-        if (!"pausing".equals(state) && !"stopping".equals(state)) {
-            state = "running";
+    private void updateProgress(int percent,String status,String detail) {
+        int safe = Math.max(0,Math.min(100,percent));
+        if (currentJobId != null && !currentJobId.isEmpty()) {
+            AppStore.updateJob(this,currentJobId,"running",safe,status,detail);
+            broadcast(currentJobId,safe,"running",status,detail);
+            String title = currentJob == null ? "Course Manager" : currentJob.optString("title","Course Manager");
+            notifyState(title,status + (detail==null || detail.isEmpty() ? "" : " · " + detail),safe,false,currentJobId);
         }
+    }
 
-        prefs.edit()
-                .putString("job_state", state)
-                .putInt("job_percent", currentPercent)
-                .putString("job_status", status)
-                .putString("job_detail", detail == null ? "" : detail)
-                .apply();
-
-        NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.notify(
-                NOTIFICATION_ID,
-                buildNotification(status, currentPercent, false)
+    private void broadcastJob(JSONObject job) {
+        broadcast(
+                job.optString("id"),
+                job.optInt("progress",0),
+                job.optString("state","queued"),
+                job.optString("status",""),
+                job.optString("detail","")
         );
+    }
 
+    private void broadcast(String id,int percent,String state,String status,String detail) {
         Intent i = new Intent(ACTION_PROGRESS);
         i.setPackage(getPackageName());
-        i.putExtra(EXTRA_STATUS, status);
-        i.putExtra(EXTRA_DETAIL, detail);
-        i.putExtra(EXTRA_PERCENT, currentPercent);
-        i.putExtra(EXTRA_DONE, false);
-        i.putExtra(EXTRA_PAUSED, false);
+        i.putExtra(EXTRA_JOB_ID,id);
+        i.putExtra(EXTRA_PERCENT,percent);
+        i.putExtra(EXTRA_STATE,state);
+        i.putExtra(EXTRA_STATUS,status);
+        i.putExtra(EXTRA_DETAIL,detail);
         sendBroadcast(i);
     }
 
-    private void complete(
-            boolean success,
-            boolean paused,
-            String status,
-            String summary,
-            int percent
-    ) {
-        currentPercent = Math.max(0, Math.min(100, percent));
+    private void checkCancelled() throws Exception {
+        if (cancelRequested) throw new Exception("__CANCELLED__");
+    }
 
+    private void notifyState(String title,String text,int percent,boolean done,String jobId) {
         NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.notify(
-                NOTIFICATION_ID,
-                buildNotification(status + " · " + summary, currentPercent, true)
-        );
+        nm.notify(NOTIFICATION_ID,buildNotification(title,text,percent,done,jobId));
+    }
 
-        Intent i = new Intent(ACTION_PROGRESS);
-        i.setPackage(getPackageName());
-        i.putExtra(EXTRA_STATUS, status);
-        i.putExtra(EXTRA_DETAIL, summary);
-        i.putExtra(EXTRA_PERCENT, currentPercent);
-        i.putExtra(EXTRA_DONE, !paused);
-        i.putExtra(EXTRA_PAUSED, paused);
-        i.putExtra(EXTRA_SUCCESS, success);
-        i.putExtra(EXTRA_SUMMARY, summary);
-        sendBroadcast(i);
+    private Notification buildNotification(String title,String text,int percent,boolean done,String jobId) {
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(this,CHANNEL)
+                : new Notification.Builder(this);
+
+        b.setContentTitle(title)
+                .setContentText(text)
+                .setSmallIcon(done ? android.R.drawable.stat_sys_download_done : android.R.drawable.stat_sys_download)
+                .setOnlyAlertOnce(true)
+                .setOngoing(!done);
+
+        if (!done) {
+            b.setProgress(100,percent,false);
+
+            int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 23) pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+
+            Intent pause = new Intent(this,DownloadService.class);
+            pause.setAction(ACTION_PAUSE_JOB);
+            pause.putExtra(EXTRA_JOB_ID,jobId);
+            PendingIntent pausePi = PendingIntent.getService(this,1001,pause,pendingFlags);
+
+            Intent cancel = new Intent(this,DownloadService.class);
+            cancel.setAction(ACTION_CANCEL_JOB);
+            cancel.putExtra(EXTRA_JOB_ID,jobId);
+            PendingIntent cancelPi = PendingIntent.getService(this,1002,cancel,pendingFlags);
+
+            b.addAction(android.R.drawable.ic_media_pause,"Pause",pausePi);
+            b.addAction(android.R.drawable.ic_menu_close_clear_cancel,"Cancel",cancelPi);
+        }
+        return b.build();
     }
 
     private void createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel channel = new NotificationChannel(
+            NotificationChannel c = new NotificationChannel(
                     CHANNEL,
                     "Course downloads",
                     NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription("Progress for active course downloads");
-            getSystemService(NotificationManager.class)
-                    .createNotificationChannel(channel);
+            c.setDescription("Course Manager download progress");
+            getSystemService(NotificationManager.class).createNotificationChannel(c);
         }
-    }
-
-    private Notification buildNotification(
-            String text,
-            int percent,
-            boolean done
-    ) {
-        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
-                ? new Notification.Builder(this, CHANNEL)
-                : new Notification.Builder(this);
-
-        builder.setContentTitle(
-                        done
-                                ? "Course Manager"
-                                : "Course Manager · " + percent + "%"
-                )
-                .setContentText(text)
-                .setSmallIcon(
-                        done
-                                ? android.R.drawable.stat_sys_download_done
-                                : android.R.drawable.stat_sys_download
-                )
-                .setOngoing(!done)
-                .setOnlyAlertOnce(true);
-
-        if (!done) {
-            builder.setProgress(100, percent, false);
-
-            int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
-            if (Build.VERSION.SDK_INT >= 23) {
-                pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
-            }
-
-            Intent pause = new Intent(this, DownloadService.class);
-            pause.setAction(ACTION_PAUSE);
-            PendingIntent pauseIntent = PendingIntent.getService(
-                    this,
-                    76,
-                    pause,
-                    pendingFlags
-            );
-
-            Intent stop = new Intent(this, DownloadService.class);
-            stop.setAction(ACTION_STOP);
-            PendingIntent stopIntent = PendingIntent.getService(
-                    this,
-                    77,
-                    stop,
-                    pendingFlags
-            );
-
-            builder.addAction(
-                    android.R.drawable.ic_media_pause,
-                    "Pause",
-                    pauseIntent
-            );
-
-            builder.addAction(
-                    android.R.drawable.ic_menu_close_clear_cancel,
-                    "Stop",
-                    stopIntent
-            );
-        }
-
-        return builder.build();
     }
 
     private Uri rootDocumentUri(Uri treeUri) {
@@ -565,187 +386,114 @@ public class DownloadService extends Service {
         );
     }
 
-    private Uri ensureDirectory(
-            Uri treeUri,
-            Uri parent,
-            String name
-    ) throws Exception {
-        ChildInfo existing = findChild(treeUri, parent, name, true);
-        if (existing != null) return existing.uri;
-
+    private Uri ensureDirectory(Uri treeUri,Uri parent,String name) throws Exception {
+        Uri existing = findChild(treeUri,parent,name,true);
+        if (existing != null) return existing;
         Uri created = DocumentsContract.createDocument(
                 getContentResolver(),
                 parent,
                 DocumentsContract.Document.MIME_TYPE_DIR,
                 name
         );
-
-        if (created == null) {
-            throw new IllegalStateException("Could not create folder " + name);
-        }
-
+        if (created == null) throw new IllegalStateException("Could not create folder " + name);
         return created;
     }
 
-    private ChildInfo findChild(
-            Uri treeUri,
-            Uri parent,
-            String name,
-            boolean directory
-    ) {
-        ContentResolver resolver = getContentResolver();
+    private Uri findChild(Uri treeUri,Uri parent,String name,boolean directory) {
         String parentId = DocumentsContract.getDocumentId(parent);
-        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(
-                treeUri,
-                parentId
-        );
-
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri,parentId);
         String[] projection = {
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE,
-                DocumentsContract.Document.COLUMN_SIZE
+                DocumentsContract.Document.COLUMN_MIME_TYPE
         };
 
-        try (Cursor cursor = resolver.query(
-                children,
-                projection,
-                null,
-                null,
-                null
-        )) {
+        try (Cursor cursor = getContentResolver().query(children,projection,null,null,null)) {
             if (cursor == null) return null;
-
             while (cursor.moveToNext()) {
                 String id = cursor.getString(0);
                 String display = cursor.getString(1);
                 String mime = cursor.getString(2);
-                long size = cursor.isNull(3) ? -1 : cursor.getLong(3);
-
-                boolean isDir =
-                        DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
-
-                if (name.equals(display) && isDir == directory) {
-                    Uri uri = DocumentsContract.buildDocumentUriUsingTree(
-                            treeUri,
-                            id
-                    );
-                    return new ChildInfo(uri, size);
+                boolean dir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
+                if (name.equals(display) && dir == directory) {
+                    return DocumentsContract.buildDocumentUriUsingTree(treeUri,id);
                 }
             }
-        } catch (Exception ignored) {
-        }
-
+        } catch (Exception ignored) {}
         return null;
     }
 
-    private void syncDirectory(File source, Uri targetDir) throws Exception {
-        if (source == null || !source.exists() || targetDir == null) return;
+    private Uri copyRelative(File source,File courseDir,Uri treeUri,Uri courseTarget) throws Exception {
+        String base = courseDir.getCanonicalPath();
+        String full = source.getCanonicalPath();
+        if (!full.startsWith(base)) return null;
 
-        List<File> files = new ArrayList<>();
-        collectFiles(source, files);
+        String relative = full.equals(base) ? source.getName() : full.substring(base.length()+1);
+        String[] parts = relative.split(java.util.regex.Pattern.quote(File.separator));
 
-        int total = Math.max(1, files.size());
-
-        for (int i = 0; i < files.size(); i++) {
-            checkCancelled();
-
-            File file = files.get(i);
-            String relative = source.toURI()
-                    .relativize(file.toURI())
-                    .getPath();
-
-            Uri parent = targetDir;
-            String[] parts = relative.split("/");
-
-            for (int p = 0; p < parts.length - 1; p++) {
-                if (parts[p].isEmpty() || ".cache".equals(parts[p])) continue;
-                parent = ensureDirectory(destinationTree, parent, parts[p]);
-            }
-
-            copyFile(file, destinationTree, parent);
-
-            int percent = 95 + (int) (((i + 1) / (double) total) * 5);
-            update(
-                    Math.min(99, percent),
-                    "Finalizing files…",
-                    (i + 1) + "/" + total + " files checked"
-            );
+        Uri parent = courseTarget;
+        for (int i=0;i<parts.length-1;i++) {
+            if (!parts[i].isEmpty()) parent = ensureDirectory(treeUri,parent,parts[i]);
         }
+        return copyFile(source,treeUri,parent);
     }
 
-    private void collectFiles(File source, List<File> files) {
+    private void syncDirectory(File source,Uri targetDir) throws Exception {
+        if (source == null || !source.exists()) return;
         File[] children = source.listFiles();
         if (children == null) return;
 
         for (File child : children) {
+            checkCancelled();
             if (".cache".equals(child.getName())) continue;
 
             if (child.isDirectory()) {
-                collectFiles(child, files);
-            } else if (!child.getName().endsWith(".part")) {
-                files.add(child);
+                Uri next = ensureDirectory(destinationTree,targetDir,child.getName());
+                syncDirectory(child,next);
+            } else {
+                String canonical = child.getCanonicalPath();
+                if (exported.contains(canonical)) continue;
+                Uri target = copyFile(child,destinationTree,targetDir);
+                exported.add(canonical);
+
+                if (child.getName().toLowerCase().endsWith(".mp4") && target != null) {
+                    JSONObject video = new JSONObject();
+                    video.put("name",child.getName());
+                    video.put("relative_path",child.getName());
+                    video.put("uri",target.toString());
+                    currentVideoUris.put(video);
+                }
             }
         }
     }
 
-    private void copyFile(
-            File source,
-            Uri treeUri,
-            Uri targetDir
-    ) throws Exception {
-        checkCancelled();
-
+    private Uri copyFile(File source,Uri treeUri,Uri parent) throws Exception {
         ContentResolver resolver = getContentResolver();
-        ChildInfo existing = findChild(
-                treeUri,
-                targetDir,
-                source.getName(),
-                false
-        );
-
-        if (existing != null && existing.size == source.length()) {
-            return;
-        }
-
+        Uri existing = findChild(treeUri,parent,source.getName(),false);
         if (existing != null) {
-            try {
-                DocumentsContract.deleteDocument(resolver, existing.uri);
-            } catch (Exception ignored) {
-            }
+            try { DocumentsContract.deleteDocument(resolver,existing); } catch (Exception ignored) {}
         }
 
         Uri target = DocumentsContract.createDocument(
                 resolver,
-                targetDir,
+                parent,
                 mimeFor(source.getName()),
                 source.getName()
         );
+        if (target == null) throw new IllegalStateException("Could not create " + source.getName());
 
-        if (target == null) {
-            throw new IllegalStateException(
-                    "Could not create " + source.getName()
-            );
-        }
-
-        try (
-                FileInputStream in = new FileInputStream(source);
-                OutputStream out = resolver.openOutputStream(target, "w")
-        ) {
-            if (out == null) {
-                throw new IllegalStateException("Could not open output stream.");
-            }
-
-            byte[] buffer = new byte[256 * 1024];
+        try (FileInputStream in = new FileInputStream(source);
+             OutputStream out = resolver.openOutputStream(target,"w")) {
+            if (out == null) throw new IllegalStateException("Could not open output stream.");
+            byte[] buffer = new byte[256*1024];
             int count;
-
-            while ((count = in.read(buffer)) != -1) {
+            while ((count=in.read(buffer))!=-1) {
                 checkCancelled();
-                out.write(buffer, 0, count);
+                out.write(buffer,0,count);
             }
-
             out.flush();
         }
+        return target;
     }
 
     private String mimeFor(String name) {
@@ -754,20 +502,25 @@ public class DownloadService extends Service {
         if (lower.endsWith(".srt")) return "application/x-subrip";
         if (lower.endsWith(".pdf")) return "application/pdf";
         if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html";
-        if (lower.endsWith(".txt") || lower.endsWith(".m3u")) return "text/plain";
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
         if (lower.endsWith(".png")) return "image/png";
         return "application/octet-stream";
     }
 
+    private long folderBytes(File root) {
+        if (root == null || !root.exists()) return 0;
+        if (root.isFile()) return root.length();
+        long total = 0;
+        File[] files = root.listFiles();
+        if (files != null) for (File f : files) total += folderBytes(f);
+        return total;
+    }
+
     private void deleteRecursively(File file) {
+        if (file == null || !file.exists()) return;
         if (file.isDirectory()) {
             File[] children = file.listFiles();
-            if (children != null) {
-                for (File child : children) {
-                    deleteRecursively(child);
-                }
-            }
+            if (children != null) for (File child : children) deleteRecursively(child);
         }
         file.delete();
     }
@@ -775,18 +528,5 @@ public class DownloadService extends Service {
     @Override
     public IBinder onBind(Intent intent) {
         return null;
-    }
-
-    private static class ChildInfo {
-        final Uri uri;
-        final long size;
-
-        ChildInfo(Uri uri, long size) {
-            this.uri = uri;
-            this.size = size;
-        }
-    }
-
-    private static class DownloadStoppedException extends Exception {
     }
 }
