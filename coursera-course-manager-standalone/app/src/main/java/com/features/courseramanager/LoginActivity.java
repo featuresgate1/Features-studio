@@ -151,7 +151,7 @@ public class LoginActivity extends Activity {
     }
 
     private void updateSavedState() {
-        String saved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(COOKIE_KEY, "");
+        String saved = SecureSession.load(this);
         if (saved != null && saved.contains("\tCAUTH\t")) {
             stateText.setText("حساب Coursera مربوط");
             stateText.setTextColor(Color.rgb(52, 199, 89));
@@ -193,10 +193,10 @@ public class LoginActivity extends Activity {
             return;
         }
 
-        getSharedPreferences(PREFS, MODE_PRIVATE)
-                .edit()
-                .putString(COOKIE_KEY, cookies)
-                .apply();
+        if (!SecureSession.save(this,cookies)) {
+            Toast.makeText(this,"Could not securely store the Coursera session.",Toast.LENGTH_LONG).show();
+            return;
+        }
 
         stateText.setText("حساب Coursera مربوط");
         stateText.setTextColor(Color.rgb(52, 199, 89));
