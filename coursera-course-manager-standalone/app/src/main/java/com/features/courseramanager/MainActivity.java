@@ -6,1032 +6,482 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
-import android.graphics.Typeface;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.ArrayAdapter;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
-import android.widget.Spinner;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
+import java.util.List;
+
 public class MainActivity extends Activity {
-    private static final int PICK_LOCAL = 501;
-    private static final int PICK_DRIVE = 502;
-
-    private SharedPreferences prefs;
-
-    private EditText courseInput;
-    private Spinner scopeSpinner;
-    private Button localButton;
-    private Button driveButton;
-    private TextView folderState;
-    private Button chooseFolderButton;
-    private Switch fallbackSwitch;
-    private Switch pdfSwitch;
-    private LinearLayout progressCard;
-    private TextView progressTitle;
-    private TextView progressPercent;
-    private TextView progressDetail;
-    private ProgressBar progressBar;
-    private TextView accountState;
-    private Button downloadButton;
-    private Button pauseButton;
-    private Button stopButton;
-
-    private int destinationMode = 0;
+    private LinearLayout content;
+    private Button homeTab;
+    private Button libraryTab;
+    private Button downloadsTab;
+    private Button settingsTab;
     private boolean receiverRegistered = false;
+    private int currentPage = 0;
 
     private final BroadcastReceiver progressReceiver = new BroadcastReceiver() {
         @Override
-        public void onReceive(Context context, Intent intent) {
-            String status = intent.getStringExtra(DownloadService.EXTRA_STATUS);
-            String detail = intent.getStringExtra(DownloadService.EXTRA_DETAIL);
-            int percent = intent.getIntExtra(DownloadService.EXTRA_PERCENT, 0);
-            boolean done = intent.getBooleanExtra(DownloadService.EXTRA_DONE, false);
-            boolean paused = intent.getBooleanExtra(DownloadService.EXTRA_PAUSED, false);
-            boolean success = intent.getBooleanExtra(DownloadService.EXTRA_SUCCESS, false);
-            String summary = intent.getStringExtra(DownloadService.EXTRA_SUMMARY);
-
-            progressCard.setVisibility(View.VISIBLE);
-            progressTitle.setText(status == null ? "Working…" : status);
-            progressPercent.setText(percent + "%");
-            progressBar.setIndeterminate(false);
-            progressBar.setProgress(percent);
-
-            String shownDetail =
-                    summary == null || summary.isEmpty()
-                            ? (detail == null ? "" : detail)
-                            : summary;
-            progressDetail.setText(shownDetail);
-
-            if (paused) {
-                downloadButton.setEnabled(false);
-                downloadButton.setAlpha(0.55f);
-
-                pauseButton.setVisibility(View.VISIBLE);
-                pauseButton.setEnabled(true);
-                pauseButton.setText("Resume download");
-                pauseButton.setOnClickListener(v -> resumeDownload());
-
-                stopButton.setVisibility(View.VISIBLE);
-                stopButton.setEnabled(true);
-                stopButton.setText("Cancel download");
-
-                progressTitle.setTextColor(Color.rgb(255, 149, 0));
-                progressPercent.setTextColor(Color.rgb(255, 149, 0));
-                return;
-            }
-
-            if (done) {
-                downloadButton.setEnabled(true);
-                downloadButton.setAlpha(1f);
-                pauseButton.setVisibility(View.GONE);
-                stopButton.setVisibility(View.GONE);
-
-                progressTitle.setTextColor(
-                        success
-                                ? Color.rgb(52, 199, 89)
-                                : Color.rgb(255, 59, 48)
-                );
-                progressPercent.setTextColor(
-                        success
-                                ? Color.rgb(52, 199, 89)
-                                : Color.rgb(255, 59, 48)
-                );
-            } else {
-                downloadButton.setEnabled(false);
-                downloadButton.setAlpha(0.55f);
-
-                pauseButton.setVisibility(View.VISIBLE);
-                pauseButton.setEnabled(true);
-                pauseButton.setText("Pause download");
-                pauseButton.setOnClickListener(v -> requestPause());
-
-                stopButton.setVisibility(View.VISIBLE);
-                stopButton.setEnabled(true);
-                stopButton.setText("Cancel download");
-
-                progressTitle.setTextColor(UiKit.TEXT);
-                progressPercent.setTextColor(UiKit.ACCENT);
-            }
+        public void onReceive(Context context,Intent intent) {
+            if (currentPage == 0) renderHome();
+            else if (currentPage == 1) renderLibrary();
+            else if (currentPage == 2) renderDownloads();
         }
     };
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        prefs = getSharedPreferences(LoginActivity.PREFS, MODE_PRIVATE);
 
         getWindow().setStatusBarColor(UiKit.BG);
         getWindow().setNavigationBarColor(UiKit.BG);
-        getWindow().getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-        );
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
 
         if (Build.VERSION.SDK_INT >= 33 &&
-                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                        != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(
-                    new String[]{Manifest.permission.POST_NOTIFICATIONS},
-                    71
-            );
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},71);
         }
 
-        buildUi();
-        destinationMode = prefs.getInt("destination_mode", 0);
-        refreshDestination();
-        refreshAccountState();
-        restoreJobState();
+        buildShell();
+        showPage(0);
     }
 
-    private void buildUi() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setBackgroundColor(UiKit.BG);
-
+    private void buildShell() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        root.setPadding(
-                UiKit.dp(this, 20),
-                UiKit.dp(this, 18),
-                UiKit.dp(this, 20),
-                UiKit.dp(this, 34)
-        );
-        scroll.addView(root);
+        root.setBackgroundColor(UiKit.BG);
 
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(UiKit.dp(this,20),UiKit.dp(this,18),UiKit.dp(this,20),UiKit.dp(this,28));
+        scroll.addView(content);
 
-        LinearLayout titleWrap = new LinearLayout(this);
-        titleWrap.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams titleWrapLp =
-                new LinearLayout.LayoutParams(
-                        0,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        1f
-                );
-        header.addView(titleWrap, titleWrapLp);
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));
 
-        TextView eyebrow = UiKit.body(this, "OFFLINE LEARNING", 11);
-        eyebrow.setLetterSpacing(0.12f);
-        titleWrap.addView(eyebrow);
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setGravity(Gravity.CENTER);
+        nav.setPadding(UiKit.dp(this,8),UiKit.dp(this,6),UiKit.dp(this,8),UiKit.dp(this,8));
+        nav.setBackground(UiKit.roundedStroke(this,Color.WHITE,22,UiKit.BORDER));
 
-        TextView title = UiKit.title(this, "Course Manager", 31);
-        titleWrap.addView(title);
+        homeTab = navButton("Home");
+        libraryTab = navButton("Library");
+        downloadsTab = navButton("Downloads");
+        settingsTab = navButton("Settings");
 
-        Button account = UiKit.secondaryButton(this, "الحساب");
-        LinearLayout.LayoutParams accountLp =
-                new LinearLayout.LayoutParams(
-                        UiKit.dp(this, 92),
-                        UiKit.dp(this, 46)
-                );
-        header.addView(account, accountLp);
-        account.setOnClickListener(v ->
-                startActivity(new Intent(this, LoginActivity.class))
-        );
+        nav.addView(homeTab,new LinearLayout.LayoutParams(0,UiKit.dp(this,56),1f));
+        nav.addView(libraryTab,new LinearLayout.LayoutParams(0,UiKit.dp(this,56),1f));
+        nav.addView(downloadsTab,new LinearLayout.LayoutParams(0,UiKit.dp(this,56),1f));
+        nav.addView(settingsTab,new LinearLayout.LayoutParams(0,UiKit.dp(this,56),1f));
 
-        root.addView(header);
+        homeTab.setOnClickListener(v -> showPage(0));
+        libraryTab.setOnClickListener(v -> showPage(1));
+        downloadsTab.setOnClickListener(v -> showPage(2));
+        settingsTab.setOnClickListener(v -> showPage(3));
 
-        TextView subtitle = UiKit.body(
-                this,
-                "نزّل كورساتك من Coursera بفيديوهاتها، ملفاتها والترجمة — مباشرة من التطبيق.",
-                15
-        );
-        LinearLayout.LayoutParams subLp = UiKit.full(this);
-        subLp.setMargins(
-                0,
-                UiKit.dp(this, 7),
-                0,
-                UiKit.dp(this, 15)
-        );
-        root.addView(subtitle, subLp);
-
-        accountState = UiKit.body(this, "", 13);
-        LinearLayout.LayoutParams asLp = UiKit.full(this);
-        asLp.setMargins(0, 0, 0, UiKit.dp(this, 16));
-        root.addView(accountState, asLp);
-
-        LinearLayout courseCard = UiKit.card(this);
-        root.addView(courseCard);
-
-        courseCard.addView(UiKit.title(this, "Course link", 18));
-
-        TextView courseHint = UiKit.body(
-                this,
-                "الصق رابط أي كورس أنت مسجّل فيه.",
-                13
-        );
-        LinearLayout.LayoutParams chLp = UiKit.full(this);
-        chLp.setMargins(
-                0,
-                UiKit.dp(this, 4),
-                0,
-                UiKit.dp(this, 12)
-        );
-        courseCard.addView(courseHint, chLp);
-
-        courseInput = new EditText(this);
-        courseInput.setHint("coursera.org/learn/...");
-        courseInput.setTextSize(15);
-        courseInput.setSingleLine(false);
-        courseInput.setMinLines(2);
-        courseInput.setMaxLines(3);
-        courseInput.setPadding(
-                UiKit.dp(this, 14),
-                UiKit.dp(this, 12),
-                UiKit.dp(this, 14),
-                UiKit.dp(this, 12)
-        );
-        courseInput.setBackground(
-                UiKit.roundedStroke(
-                        this,
-                        UiKit.BG,
-                        14,
-                        UiKit.BORDER
-                )
-        );
-        courseCard.addView(courseInput, UiKit.full(this));
-
-        TextView scopeLabel = UiKit.title(this, "Download scope", 15);
-        LinearLayout.LayoutParams scopeLabelLp = UiKit.full(this);
-        scopeLabelLp.setMargins(
-                0,
-                UiKit.dp(this, 16),
-                0,
-                UiKit.dp(this, 7)
-        );
-        courseCard.addView(scopeLabel, scopeLabelLp);
-
-        scopeSpinner = new Spinner(this);
-        String[] scopes = {
-                "الكورس كامل",
-                "الموديول الأول فقط",
-                "أول موديولين",
-                "أول 3 موديولات",
-                "أول 4 موديولات",
-                "أول 5 موديولات"
-        };
-
-        ArrayAdapter<String> scopeAdapter = new ArrayAdapter<>(
-                this,
-                android.R.layout.simple_spinner_dropdown_item,
-                scopes
-        );
-
-        scopeSpinner.setAdapter(scopeAdapter);
-        scopeSpinner.setBackground(
-                UiKit.roundedStroke(
-                        this,
-                        Color.WHITE,
-                        14,
-                        UiKit.BORDER
-                )
-        );
-
-        courseCard.addView(
-                scopeSpinner,
-                new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        UiKit.dp(this, 54)
-                )
-        );
-
-        LinearLayout destinationCard = UiKit.card(this);
-        LinearLayout.LayoutParams dcLp = UiKit.full(this);
-        dcLp.setMargins(0, UiKit.dp(this, 14), 0, 0);
-        root.addView(destinationCard, dcLp);
-
-        destinationCard.addView(
-                UiKit.title(this, "Save to", 18)
-        );
-
-        TextView destHint = UiKit.body(
-                this,
-                "اختار التخزين المحلي أو Google Drive. التطبيق يتذكر الفولدر بعد أول مرة.",
-                13
-        );
-
-        LinearLayout.LayoutParams dhLp = UiKit.full(this);
-        dhLp.setMargins(
-                0,
-                UiKit.dp(this, 4),
-                0,
-                UiKit.dp(this, 12)
-        );
-        destinationCard.addView(destHint, dhLp);
-
-        LinearLayout segment = new LinearLayout(this);
-        segment.setOrientation(LinearLayout.HORIZONTAL);
-        segment.setPadding(
-                UiKit.dp(this, 4),
-                UiKit.dp(this, 4),
-                UiKit.dp(this, 4),
-                UiKit.dp(this, 4)
-        );
-        segment.setBackground(
-                UiKit.rounded(this, UiKit.SOFT, 15)
-        );
-
-        localButton = new Button(this);
-        localButton.setText("على الهاتف");
-        localButton.setAllCaps(false);
-        localButton.setTextSize(14);
-        localButton.setTypeface(Typeface.DEFAULT_BOLD);
-        localButton.setOnClickListener(v -> {
-            destinationMode = 0;
-            prefs.edit()
-                    .putInt("destination_mode", 0)
-                    .apply();
-            refreshDestination();
-        });
-
-        driveButton = new Button(this);
-        driveButton.setText("Google Drive");
-        driveButton.setAllCaps(false);
-        driveButton.setTextSize(14);
-        driveButton.setTypeface(Typeface.DEFAULT_BOLD);
-        driveButton.setOnClickListener(v -> {
-            destinationMode = 1;
-            prefs.edit()
-                    .putInt("destination_mode", 1)
-                    .apply();
-            refreshDestination();
-        });
-
-        segment.addView(
-                localButton,
-                new LinearLayout.LayoutParams(
-                        0,
-                        UiKit.dp(this, 48),
-                        1f
-                )
-        );
-
-        segment.addView(
-                driveButton,
-                new LinearLayout.LayoutParams(
-                        0,
-                        UiKit.dp(this, 48),
-                        1f
-                )
-        );
-
-        destinationCard.addView(segment);
-
-        folderState = UiKit.body(this, "", 13);
-        LinearLayout.LayoutParams fsLp = UiKit.full(this);
-        fsLp.setMargins(
-                0,
-                UiKit.dp(this, 12),
-                0,
-                UiKit.dp(this, 8)
-        );
-        destinationCard.addView(folderState, fsLp);
-
-        chooseFolderButton =
-                UiKit.secondaryButton(this, "اختيار الفولدر");
-        chooseFolderButton.setOnClickListener(v ->
-                chooseDestinationFolder()
-        );
-        destinationCard.addView(chooseFolderButton);
-
-        LinearLayout optionsCard = UiKit.card(this);
-        LinearLayout.LayoutParams ocLp = UiKit.full(this);
-        ocLp.setMargins(0, UiKit.dp(this, 14), 0, 0);
-        root.addView(optionsCard, ocLp);
-
-        optionsCard.addView(
-                UiKit.title(
-                        this,
-                        "Included automatically",
-                        18
-                )
-        );
-
-        TextView included = UiKit.body(
-                this,
-                "✓ Videos    ✓ English subtitles    ✓ Official Arabic subtitles    ✓ Readings & assets",
-                13
-        );
-        LinearLayout.LayoutParams includedLp = UiKit.full(this);
-        includedLp.setMargins(
-                0,
-                UiKit.dp(this, 7),
-                0,
-                UiKit.dp(this, 12)
-        );
-        optionsCard.addView(included, includedLp);
-
-        fallbackSwitch = new Switch(this);
-        fallbackSwitch.setText(
-                "ترجمة العربية تلقائيًا لو الرسمية مش متاحة"
-        );
-        fallbackSwitch.setTextColor(UiKit.TEXT);
-        fallbackSwitch.setTextSize(14);
-        fallbackSwitch.setChecked(true);
-        optionsCard.addView(
-                fallbackSwitch,
-                UiKit.full(this)
-        );
-
-        pdfSwitch = new Switch(this);
-        pdfSwitch.setText(
-                "البحث عن PDF إضافية داخل الـReadings"
-        );
-        pdfSwitch.setTextColor(UiKit.TEXT);
-        pdfSwitch.setTextSize(14);
-        pdfSwitch.setChecked(true);
-        optionsCard.addView(
-                pdfSwitch,
-                UiKit.full(this)
-        );
-
-        downloadButton =
-                UiKit.primaryButton(this, "Download course");
-
-        LinearLayout.LayoutParams downloadLp = UiKit.full(this);
-        downloadLp.setMargins(
-                0,
-                UiKit.dp(this, 18),
-                0,
-                0
-        );
-        root.addView(downloadButton, downloadLp);
-        downloadButton.setOnClickListener(v ->
-                beginDownload()
-        );
-
-        progressCard = UiKit.card(this);
-        LinearLayout.LayoutParams pcLp = UiKit.full(this);
-        pcLp.setMargins(
-                0,
-                UiKit.dp(this, 14),
-                0,
-                0
-        );
-        root.addView(progressCard, pcLp);
-        progressCard.setVisibility(View.GONE);
-
-        LinearLayout progressHeader = new LinearLayout(this);
-        progressHeader.setOrientation(LinearLayout.HORIZONTAL);
-        progressHeader.setGravity(Gravity.CENTER_VERTICAL);
-
-        progressTitle =
-                UiKit.title(this, "Preparing…", 17);
-
-        progressHeader.addView(
-                progressTitle,
-                new LinearLayout.LayoutParams(
-                        0,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        1f
-                )
-        );
-
-        progressPercent =
-                UiKit.title(this, "0%", 20);
-        progressPercent.setTextColor(UiKit.ACCENT);
-        progressHeader.addView(progressPercent);
-
-        progressCard.addView(progressHeader);
-
-        progressBar = new ProgressBar(
-                this,
-                null,
-                android.R.attr.progressBarStyleHorizontal
-        );
-        progressBar.setIndeterminate(false);
-        progressBar.setMax(100);
-        progressBar.setProgress(0);
-
-        LinearLayout.LayoutParams pbLp = UiKit.full(this);
-        pbLp.setMargins(
-                0,
-                UiKit.dp(this, 12),
-                0,
-                UiKit.dp(this, 8)
-        );
-        progressCard.addView(progressBar, pbLp);
-
-        progressDetail = UiKit.body(
-                this,
-                "Starting…",
-                13
-        );
-        progressCard.addView(progressDetail);
-
-        pauseButton =
-                UiKit.secondaryButton(this, "Pause download");
-        pauseButton.setTextColor(UiKit.ACCENT);
-        pauseButton.setBackground(
-                UiKit.roundedStroke(
-                        this,
-                        Color.WHITE,
-                        14,
-                        UiKit.ACCENT
-                )
-        );
-
-        LinearLayout.LayoutParams pauseLp = UiKit.full(this);
-        pauseLp.setMargins(
-                0,
-                UiKit.dp(this, 12),
-                0,
-                0
-        );
-        progressCard.addView(pauseButton, pauseLp);
-        pauseButton.setVisibility(View.GONE);
-        pauseButton.setOnClickListener(v ->
-                requestPause()
-        );
-
-        stopButton =
-                UiKit.secondaryButton(this, "Stop download");
-        stopButton.setTextColor(Color.rgb(255, 59, 48));
-        stopButton.setBackground(
-                UiKit.roundedStroke(
-                        this,
-                        Color.WHITE,
-                        14,
-                        Color.rgb(255, 59, 48)
-                )
-        );
-
-        LinearLayout.LayoutParams stopLp = UiKit.full(this);
-        stopLp.setMargins(
-                0,
-                UiKit.dp(this, 12),
-                0,
-                0
-        );
-        progressCard.addView(stopButton, stopLp);
-        stopButton.setVisibility(View.GONE);
-        stopButton.setOnClickListener(v ->
-                requestStop()
-        );
-
-        setContentView(scroll);
+        root.addView(nav);
+        setContentView(root);
     }
 
-    private void refreshAccountState() {
-        String cookies = prefs.getString(
-                LoginActivity.COOKIE_KEY,
-                ""
+    private Button navButton(String text) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(11);
+        b.setBackgroundColor(Color.TRANSPARENT);
+        return b;
+    }
+
+    private void showPage(int page) {
+        currentPage = page;
+        homeTab.setTextColor(page==0 ? UiKit.ACCENT : UiKit.SECONDARY);
+        libraryTab.setTextColor(page==1 ? UiKit.ACCENT : UiKit.SECONDARY);
+        downloadsTab.setTextColor(page==2 ? UiKit.ACCENT : UiKit.SECONDARY);
+        settingsTab.setTextColor(page==3 ? UiKit.ACCENT : UiKit.SECONDARY);
+
+        if (page==0) renderHome();
+        else if (page==1) renderLibrary();
+        else if (page==2) renderDownloads();
+        else renderSettings();
+    }
+
+    private void renderHeader(String eyebrow,String title,String subtitle) {
+        TextView e = UiKit.body(this,eyebrow,11);
+        e.setLetterSpacing(0.14f);
+        content.addView(e);
+
+        TextView t = UiKit.title(this,title,30);
+        content.addView(t);
+
+        TextView s = UiKit.body(this,subtitle,14);
+        LinearLayout.LayoutParams lp = UiKit.full(this);
+        lp.setMargins(0,UiKit.dp(this,5),0,UiKit.dp(this,16));
+        content.addView(s,lp);
+    }
+
+    private void renderHome() {
+        content.removeAllViews();
+        renderHeader(
+                "COURSE MANAGER",
+                "Your learning, offline.",
+                "Download, organize, watch and continue your courses from one place."
         );
 
-        if (cookies != null &&
-                cookies.contains("\tCAUTH\t")) {
-            accountState.setText(
-                    "● Coursera account connected"
-            );
-            accountState.setTextColor(
-                    Color.rgb(52, 199, 89)
-            );
+        List<JSONObject> jobs = AppStore.jobs(this);
+        JSONObject active = null;
+        for (JSONObject job : jobs) {
+            String state = job.optString("state");
+            if ("running".equals(state) || "paused".equals(state) || "queued".equals(state) || "pausing".equals(state)) {
+                active = job;
+                break;
+            }
+        }
+
+        if (active != null) {
+            content.addView(downloadCard(active,true));
         } else {
-            accountState.setText(
-                    "● اربط حساب Coursera قبل أول تحميل"
-            );
-            accountState.setTextColor(
-                    Color.rgb(255, 149, 0)
-            );
-        }
-    }
+            LinearLayout welcome = UiKit.card(this);
+            welcome.addView(UiKit.title(this,"Ready for your next course?",18));
+            TextView hint = UiKit.body(this,"Paste a Coursera link, choose modules and destination, then let Course Manager handle the rest.",13);
+            LinearLayout.LayoutParams hp = UiKit.full(this);
+            hp.setMargins(0,UiKit.dp(this,5),0,UiKit.dp(this,12));
+            welcome.addView(hint,hp);
 
-    private void refreshDestination() {
-        boolean local = destinationMode == 0;
-
-        localButton.setTextColor(
-                local ? Color.WHITE : UiKit.TEXT
-        );
-        localButton.setBackground(
-                UiKit.rounded(
-                        this,
-                        local
-                                ? UiKit.ACCENT
-                                : Color.TRANSPARENT,
-                        12
-                )
-        );
-
-        driveButton.setTextColor(
-                local ? UiKit.TEXT : Color.WHITE
-        );
-        driveButton.setBackground(
-                UiKit.rounded(
-                        this,
-                        local
-                                ? Color.TRANSPARENT
-                                : UiKit.ACCENT,
-                        12
-                )
-        );
-
-        String key = local
-                ? "local_uri"
-                : "drive_uri";
-
-        String uri = prefs.getString(key, "");
-
-        if (uri == null || uri.isEmpty()) {
-            folderState.setText(
-                    local
-                            ? "لم يتم اختيار فولدر على الهاتف بعد."
-                            : "لم يتم اختيار فولدر Google Drive بعد."
-            );
-
-            chooseFolderButton.setText(
-                    local
-                            ? "اختيار فولدر على الهاتف"
-                            : "اختيار فولدر في Google Drive"
-            );
-        } else {
-            folderState.setText(
-                    local
-                            ? "✓ فولدر الهاتف محفوظ"
-                            : "✓ فولدر Google Drive محفوظ"
-            );
-
-            chooseFolderButton.setText(
-                    "تغيير الفولدر"
-            );
-        }
-    }
-
-    private void chooseDestinationFolder() {
-        Intent intent =
-                new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-
-        intent.addFlags(
-                Intent.FLAG_GRANT_READ_URI_PERMISSION |
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
-                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION |
-                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-        );
-
-        startActivityForResult(
-                intent,
-                destinationMode == 0
-                        ? PICK_LOCAL
-                        : PICK_DRIVE
-        );
-    }
-
-    @Override
-    protected void onActivityResult(
-            int requestCode,
-            int resultCode,
-            Intent data
-    ) {
-        super.onActivityResult(
-                requestCode,
-                resultCode,
-                data
-        );
-
-        if (resultCode != RESULT_OK ||
-                data == null ||
-                data.getData() == null) {
-            return;
+            Button add = UiKit.primaryButton(this,"＋  Add course");
+            add.setOnClickListener(v -> startActivity(new Intent(this,AddCourseActivity.class)));
+            welcome.addView(add);
+            content.addView(welcome);
         }
 
-        Uri uri = data.getData();
+        List<JSONObject> library = AppStore.library(this);
+        long totalBytes = 0;
+        for (JSONObject c : library) totalBytes += c.optLong("bytes",0);
 
-        int flags = data.getFlags() & (
-                Intent.FLAG_GRANT_READ_URI_PERMISSION |
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        );
+        LinearLayout stats = UiKit.card(this);
+        LinearLayout.LayoutParams sp = UiKit.full(this);
+        sp.setMargins(0,UiKit.dp(this,14),0,0);
+        content.addView(stats,sp);
 
-        try {
-            getContentResolver()
-                    .takePersistableUriPermission(
-                            uri,
-                            flags
-                    );
-        } catch (Exception ignored) {
-        }
-
-        if (requestCode == PICK_LOCAL) {
-            prefs.edit()
-                    .putString(
-                            "local_uri",
-                            uri.toString()
-                    )
-                    .apply();
-        } else if (requestCode == PICK_DRIVE) {
-            prefs.edit()
-                    .putString(
-                            "drive_uri",
-                            uri.toString()
-                    )
-                    .apply();
-        }
-
-        refreshDestination();
-    }
-
-    private int selectedModules() {
-        int p = scopeSpinner.getSelectedItemPosition();
-        return p == 0 ? 0 : p;
-    }
-
-    private void beginDownload() {
-        String url = courseInput.getText().toString().trim();
-
-        if (url.isEmpty() || !url.contains("coursera.org/learn/")) {
-            Toast.makeText(
-                    this,
-                    "الصق رابط Coursera صحيح.",
-                    Toast.LENGTH_LONG
-            ).show();
-            return;
-        }
-
-        String cookies = prefs.getString(LoginActivity.COOKIE_KEY, "");
-
-        if (cookies == null || !cookies.contains("\tCAUTH\t")) {
-            Toast.makeText(
-                    this,
-                    "اربط حساب Coursera أولاً.",
-                    Toast.LENGTH_LONG
-            ).show();
-
-            startActivity(new Intent(this, LoginActivity.class));
-            return;
-        }
-
-        String uri = prefs.getString(
-                destinationMode == 0 ? "local_uri" : "drive_uri",
-                ""
-        );
-
-        if (uri == null || uri.isEmpty()) {
-            Toast.makeText(
-                    this,
-                    destinationMode == 0
-                            ? "اختار فولدر على الهاتف أولاً."
-                            : "اختار فولدر Google Drive أولاً.",
-                    Toast.LENGTH_LONG
-            ).show();
-            chooseDestinationFolder();
-            return;
-        }
-
-        prefs.edit()
-                .putString("job_course_url", url)
-                .putString("job_destination_uri", uri)
-                .putInt("job_modules", selectedModules())
-                .putBoolean("job_fallback_arabic", fallbackSwitch.isChecked())
-                .putBoolean("job_scan_pdfs", pdfSwitch.isChecked())
-                .putString("job_state", "running")
-                .putInt("job_percent", 0)
-                .putString("job_status", "Preparing course…")
-                .putString("job_detail", "Reading course content.")
-                .apply();
-
-        Intent service = new Intent(this, DownloadService.class);
-        service.putExtra("course_url", url);
-        service.putExtra("cookies", cookies);
-        service.putExtra("destination_uri", uri);
-        service.putExtra("modules", selectedModules());
-        service.putExtra("fallback_arabic", fallbackSwitch.isChecked());
-        service.putExtra("scan_pdfs", pdfSwitch.isChecked());
-
-        if (Build.VERSION.SDK_INT >= 26) {
-            startForegroundService(service);
-        } else {
-            startService(service);
-        }
-
-        showRunningUi(
-                0,
-                "Preparing course…",
-                "قراءة محتوى الكورس قبل بدء الملفات."
-        );
-
-        Toast.makeText(
+        stats.addView(UiKit.title(this,"Library overview",18));
+        TextView statText = UiKit.body(
                 this,
-                "بدأ التحميل.",
-                Toast.LENGTH_SHORT
-        ).show();
-    }
-
-    private void requestPause() {
-        pauseButton.setEnabled(false);
-        pauseButton.setText("Pausing…");
-
-        Intent pause = new Intent(this, DownloadService.class);
-        pause.setAction(DownloadService.ACTION_PAUSE);
-        startService(pause);
-
-        progressTitle.setText("Pausing download…");
-        progressDetail.setText(
-                "هيتم حفظ الجزء الحالي، وتقدر تكمل من نفس المكان بعدين."
+                library.size() + " courses  ·  " +
+                AppStore.formatBytes(totalBytes) + " managed  ·  " +
+                countCompleted(jobs) + " completed downloads",
+                14
         );
+        LinearLayout.LayoutParams stp = UiKit.full(this);
+        stp.setMargins(0,UiKit.dp(this,6),0,0);
+        stats.addView(statText,stp);
+
+        LinearLayout quick = new LinearLayout(this);
+        quick.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams qp = UiKit.full(this);
+        qp.setMargins(0,UiKit.dp(this,14),0,0);
+        content.addView(quick,qp);
+
+        Button add = UiKit.secondaryButton(this,"Add course");
+        Button openDownloads = UiKit.secondaryButton(this,"Downloads");
+        quick.addView(add,new LinearLayout.LayoutParams(0,UiKit.dp(this,50),1f));
+        LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(0,UiKit.dp(this,50),1f);
+        dlLp.setMargins(UiKit.dp(this,8),0,0,0);
+        quick.addView(openDownloads,dlLp);
+
+        add.setOnClickListener(v -> startActivity(new Intent(this,AddCourseActivity.class)));
+        openDownloads.setOnClickListener(v -> showPage(2));
+
+        TextView credit = UiKit.body(this,"Created by Eng.Ahmed Turkey",12);
+        credit.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams cp = UiKit.full(this);
+        cp.setMargins(0,UiKit.dp(this,24),0,0);
+        content.addView(credit,cp);
     }
 
-    private void resumeDownload() {
-        String cookies = prefs.getString(LoginActivity.COOKIE_KEY, "");
-        if (cookies == null || !cookies.contains("\tCAUTH\t")) {
-            Toast.makeText(
-                    this,
-                    "جلسة Coursera غير متاحة. اربط الحساب ثم اضغط Resume.",
-                    Toast.LENGTH_LONG
-            ).show();
+    private void renderLibrary() {
+        content.removeAllViews();
+        renderHeader("LIBRARY","Course Library","Your completed offline courses and lessons.");
+
+        Button add = UiKit.primaryButton(this,"＋  Add course");
+        add.setOnClickListener(v -> startActivity(new Intent(this,AddCourseActivity.class)));
+        content.addView(add);
+
+        List<JSONObject> library = AppStore.library(this);
+        if (library.isEmpty()) {
+            LinearLayout empty = UiKit.card(this);
+            LinearLayout.LayoutParams ep = UiKit.full(this);
+            ep.setMargins(0,UiKit.dp(this,14),0,0);
+            content.addView(empty,ep);
+            empty.addView(UiKit.title(this,"No completed courses yet",17));
+            empty.addView(UiKit.body(this,"Completed downloads will automatically appear here.",13));
             return;
         }
 
-        pauseButton.setEnabled(false);
-        pauseButton.setText("Resuming…");
+        for (JSONObject course : library) {
+            LinearLayout card = UiKit.card(this);
+            LinearLayout.LayoutParams cp = UiKit.full(this);
+            cp.setMargins(0,UiKit.dp(this,12),0,0);
+            content.addView(card,cp);
 
-        Intent resume = new Intent(this, DownloadService.class);
-        resume.setAction(DownloadService.ACTION_RESUME);
+            card.addView(UiKit.title(this,course.optString("title","Course"),17));
+            TextView meta = UiKit.body(
+                    this,
+                    course.optInt("video_count",0) + " lessons · " +
+                    AppStore.formatBytes(course.optLong("bytes",0)) + " · " +
+                    course.optInt("arabic_count",0) + " AR subtitles",
+                    12
+            );
+            LinearLayout.LayoutParams mp = UiKit.full(this);
+            mp.setMargins(0,UiKit.dp(this,4),0,UiKit.dp(this,9));
+            card.addView(meta,mp);
 
-        if (Build.VERSION.SDK_INT >= 26) {
-            startForegroundService(resume);
-        } else {
-            startService(resume);
+            Button open = UiKit.secondaryButton(this,"Open course");
+            open.setOnClickListener(v -> {
+                Intent i = new Intent(this,CourseDetailActivity.class);
+                i.putExtra(CourseDetailActivity.EXTRA_JOB_ID,course.optString("job_id"));
+                startActivity(i);
+            });
+            card.addView(open);
         }
-
-        prefs.edit().putString("job_state", "running").apply();
-
-        showRunningUi(
-                prefs.getInt("job_percent", 0),
-                "Resuming download…",
-                "Checking completed files and continuing the partial file."
-        );
     }
 
-    private void showRunningUi(int percent, String status, String detail) {
-        downloadButton.setEnabled(false);
-        downloadButton.setAlpha(0.55f);
+    private void renderDownloads() {
+        content.removeAllViews();
+        renderHeader("DOWNLOADS","Download Manager","Queue, pause, resume and monitor every course.");
 
-        progressCard.setVisibility(View.VISIBLE);
-        progressTitle.setText(status);
-        progressTitle.setTextColor(UiKit.TEXT);
+        Button add = UiKit.primaryButton(this,"＋  Add another course");
+        add.setOnClickListener(v -> startActivity(new Intent(this,AddCourseActivity.class)));
+        content.addView(add);
 
-        progressPercent.setText(percent + "%");
-        progressPercent.setTextColor(UiKit.ACCENT);
-
-        progressDetail.setText(detail);
-        progressBar.setIndeterminate(false);
-        progressBar.setProgress(percent);
-
-        pauseButton.setVisibility(View.VISIBLE);
-        pauseButton.setEnabled(true);
-        pauseButton.setText("Pause download");
-        pauseButton.setOnClickListener(v -> requestPause());
-
-        stopButton.setVisibility(View.VISIBLE);
-        stopButton.setEnabled(true);
-        stopButton.setText("Cancel download");
-    }
-
-    private void showPausedUi(int percent, String status, String detail) {
-        downloadButton.setEnabled(false);
-        downloadButton.setAlpha(0.55f);
-
-        progressCard.setVisibility(View.VISIBLE);
-        progressTitle.setText(status);
-        progressTitle.setTextColor(Color.rgb(255, 149, 0));
-
-        progressPercent.setText(percent + "%");
-        progressPercent.setTextColor(Color.rgb(255, 149, 0));
-
-        progressDetail.setText(detail);
-        progressBar.setIndeterminate(false);
-        progressBar.setProgress(percent);
-
-        pauseButton.setVisibility(View.VISIBLE);
-        pauseButton.setEnabled(true);
-        pauseButton.setText("Resume download");
-        pauseButton.setOnClickListener(v -> resumeDownload());
-
-        stopButton.setVisibility(View.VISIBLE);
-        stopButton.setEnabled(true);
-        stopButton.setText("Cancel download");
-    }
-
-    private void restoreJobState() {
-        String savedUrl = prefs.getString("job_course_url", "");
-        if (savedUrl != null && !savedUrl.isEmpty()) {
-            courseInput.setText(savedUrl);
+        List<JSONObject> jobs = AppStore.jobs(this);
+        if (jobs.isEmpty()) {
+            LinearLayout empty = UiKit.card(this);
+            LinearLayout.LayoutParams ep = UiKit.full(this);
+            ep.setMargins(0,UiKit.dp(this,14),0,0);
+            content.addView(empty,ep);
+            empty.addView(UiKit.title(this,"Your queue is empty",17));
+            empty.addView(UiKit.body(this,"Add multiple courses and they’ll download one after another.",13));
+            return;
         }
 
-        int modules = prefs.getInt("job_modules", 0);
-        if (modules >= 0 && modules <= 5) {
-            scopeSpinner.setSelection(modules);
-        }
+        for (JSONObject job : jobs) content.addView(downloadCard(job,false));
+    }
 
-        fallbackSwitch.setChecked(
-                prefs.getBoolean("job_fallback_arabic", true)
-        );
-        pdfSwitch.setChecked(
-                prefs.getBoolean("job_scan_pdfs", true)
-        );
+    private LinearLayout downloadCard(JSONObject job,boolean featured) {
+        LinearLayout card = UiKit.card(this);
+        LinearLayout.LayoutParams cp = UiKit.full(this);
+        cp.setMargins(0,featured ? 0 : UiKit.dp(this,12),0,0);
+        card.setLayoutParams(cp);
 
-        String state = prefs.getString("job_state", "");
-        int percent = prefs.getInt("job_percent", 0);
-        String status = prefs.getString("job_status", "");
-        String detail = prefs.getString("job_detail", "");
+        String state = job.optString("state","queued");
+        int percent = job.optInt("progress",0);
+
+        TextView title = UiKit.title(this,job.optString("title","Course"),17);
+        card.addView(title);
+
+        TextView status = UiKit.body(this,stateLabel(state) + " · " + percent + "%",13);
+        LinearLayout.LayoutParams slp = UiKit.full(this);
+        slp.setMargins(0,UiKit.dp(this,4),0,UiKit.dp(this,8));
+        card.addView(status,slp);
+
+        ProgressBar bar = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgress(percent);
+        card.addView(bar,UiKit.full(this));
+
+        TextView detail = UiKit.body(
+                this,
+                job.optString("detail","") +
+                (job.optLong("estimated_bytes",0)>0 ? " · " + AppStore.formatBytes(job.optLong("estimated_bytes",0)) + " est." : ""),
+                12
+        );
+        LinearLayout.LayoutParams dp = UiKit.full(this);
+        dp.setMargins(0,UiKit.dp(this,7),0,UiKit.dp(this,9));
+        card.addView(detail,dp);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        card.addView(actions);
+
+        String id = job.optString("id");
 
         if ("running".equals(state) || "pausing".equals(state)) {
-            if (DownloadService.isRunning()) {
-                showRunningUi(
-                        percent,
-                        status.isEmpty() ? "Downloading…" : status,
-                        detail
-                );
-            } else {
-                prefs.edit().putString("job_state", "paused").apply();
-                showPausedUi(
-                        percent,
-                        "Download ready to resume",
-                        "التطبيق اتقفل أثناء المهمة. اضغط Resume للمتابعة من الملفات المحفوظة."
-                );
-            }
-        } else if ("paused".equals(state)) {
-            showPausedUi(
-                    percent,
-                    status.isEmpty() ? "Download paused" : status,
-                    detail.isEmpty()
-                            ? "اضغط Resume للمتابعة من نفس المكان."
-                            : detail
-            );
-        } else if (
-                "complete".equals(state) ||
-                "failed".equals(state) ||
-                "stopped".equals(state)
-        ) {
-            progressCard.setVisibility(View.VISIBLE);
-            progressTitle.setText(status);
-            progressPercent.setText(percent + "%");
-            progressBar.setProgress(percent);
-            progressDetail.setText(detail);
-            pauseButton.setVisibility(View.GONE);
-            stopButton.setVisibility(View.GONE);
-            downloadButton.setEnabled(true);
-            downloadButton.setAlpha(1f);
+            Button pause = UiKit.secondaryButton(this,"Pause");
+            Button cancel = UiKit.secondaryButton(this,"Cancel");
+            actions.addView(pause,new LinearLayout.LayoutParams(0,UiKit.dp(this,46),1f));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0,UiKit.dp(this,46),1f);
+            clp.setMargins(UiKit.dp(this,7),0,0,0);
+            actions.addView(cancel,clp);
+
+            pause.setOnClickListener(v -> serviceAction(DownloadService.ACTION_PAUSE_JOB,id));
+            cancel.setOnClickListener(v -> serviceAction(DownloadService.ACTION_CANCEL_JOB,id));
+
+        } else if ("paused".equals(state) || "failed".equals(state)) {
+            Button resume = UiKit.primaryButton(this,"Resume");
+            Button cancel = UiKit.secondaryButton(this,"Cancel");
+            actions.addView(resume,new LinearLayout.LayoutParams(0,UiKit.dp(this,46),1f));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0,UiKit.dp(this,46),1f);
+            clp.setMargins(UiKit.dp(this,7),0,0,0);
+            actions.addView(cancel,clp);
+
+            resume.setOnClickListener(v -> serviceAction(DownloadService.ACTION_RESUME_JOB,id));
+            cancel.setOnClickListener(v -> serviceAction(DownloadService.ACTION_CANCEL_JOB,id));
+
+        } else if ("queued".equals(state)) {
+            Button start = UiKit.secondaryButton(this,"Start queue");
+            Button cancel = UiKit.secondaryButton(this,"Remove");
+            actions.addView(start,new LinearLayout.LayoutParams(0,UiKit.dp(this,46),1f));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0,UiKit.dp(this,46),1f);
+            clp.setMargins(UiKit.dp(this,7),0,0,0);
+            actions.addView(cancel,clp);
+
+            start.setOnClickListener(v -> serviceAction(DownloadService.ACTION_PROCESS_QUEUE,id));
+            cancel.setOnClickListener(v -> {
+                AppStore.updateJob(this,id,"cancelled",-1,"Cancelled","Removed from queue.");
+                renderDownloads();
+            });
+
+        } else if ("completed".equals(state)) {
+            Button open = UiKit.secondaryButton(this,"Open in Library");
+            open.setOnClickListener(v -> {
+                Intent i = new Intent(this,CourseDetailActivity.class);
+                i.putExtra(CourseDetailActivity.EXTRA_JOB_ID,id);
+                startActivity(i);
+            });
+            actions.addView(open,new LinearLayout.LayoutParams(-1,UiKit.dp(this,46)));
+
+        } else {
+            Button remove = UiKit.secondaryButton(this,"Remove");
+            remove.setOnClickListener(v -> {
+                AppStore.removeJob(this,id);
+                renderDownloads();
+            });
+            actions.addView(remove,new LinearLayout.LayoutParams(-1,UiKit.dp(this,46)));
         }
+
+        return card;
     }
 
-    private void requestStop() {
-        pauseButton.setEnabled(false);
-        stopButton.setEnabled(false);
-        stopButton.setText("Cancelling…");
+    private void serviceAction(String action,String jobId) {
+        Intent i = new Intent(this,DownloadService.class);
+        i.setAction(action);
+        i.putExtra(DownloadService.EXTRA_JOB_ID,jobId);
 
-        Intent stop = new Intent(this, DownloadService.class);
-        stop.setAction(DownloadService.ACTION_STOP);
-        startService(stop);
+        if (Build.VERSION.SDK_INT >= 26 && (DownloadService.ACTION_PROCESS_QUEUE.equals(action) || DownloadService.ACTION_RESUME_JOB.equals(action))) {
+            startForegroundService(i);
+        } else {
+            startService(i);
+        }
+        Toast.makeText(this,stateToast(action),Toast.LENGTH_SHORT).show();
+    }
 
-        progressTitle.setText("Cancelling download…");
-        progressDetail.setText(
-                "سيتم إلغاء الجزء غير المكتمل مع الاحتفاظ بالملفات التي اكتملت."
+    private String stateToast(String action) {
+        if (DownloadService.ACTION_PAUSE_JOB.equals(action)) return "Pausing…";
+        if (DownloadService.ACTION_CANCEL_JOB.equals(action)) return "Cancelling…";
+        if (DownloadService.ACTION_RESUME_JOB.equals(action)) return "Queued to resume";
+        return "Queue started";
+    }
+
+    private void renderSettings() {
+        content.removeAllViews();
+        renderHeader("SETTINGS","Course Manager","Account, storage and app information.");
+
+        LinearLayout accountCard = UiKit.card(this);
+        content.addView(accountCard);
+        accountCard.addView(UiKit.title(this,"Coursera account",17));
+
+        String cookies = getSharedPreferences(LoginActivity.PREFS,MODE_PRIVATE).getString(LoginActivity.COOKIE_KEY,"");
+        TextView accountState = UiKit.body(this,cookies != null && cookies.contains("\tCAUTH\t") ? "Connected ✓" : "Not connected",13);
+        accountState.setTextColor(cookies != null && cookies.contains("\tCAUTH\t") ? Color.rgb(52,199,89) : Color.rgb(255,149,0));
+        LinearLayout.LayoutParams asp = UiKit.full(this);
+        asp.setMargins(0,UiKit.dp(this,4),0,UiKit.dp(this,9));
+        accountCard.addView(accountState,asp);
+
+        Button account = UiKit.secondaryButton(this,"Manage Coursera account");
+        account.setOnClickListener(v -> startActivity(new Intent(this,LoginActivity.class)));
+        accountCard.addView(account);
+
+        long bytes = 0;
+        List<JSONObject> library = AppStore.library(this);
+        for (JSONObject course : library) bytes += course.optLong("bytes",0);
+
+        LinearLayout storage = UiKit.card(this);
+        LinearLayout.LayoutParams stp = UiKit.full(this);
+        stp.setMargins(0,UiKit.dp(this,14),0,0);
+        content.addView(storage,stp);
+        storage.addView(UiKit.title(this,"Storage Manager",17));
+        TextView storageText = UiKit.body(this,library.size() + " courses · " + AppStore.formatBytes(bytes) + " in your managed library",13);
+        LinearLayout.LayoutParams sx = UiKit.full(this);
+        sx.setMargins(0,UiKit.dp(this,5),0,0);
+        storage.addView(storageText,sx);
+
+        LinearLayout about = UiKit.card(this);
+        LinearLayout.LayoutParams ap = UiKit.full(this);
+        ap.setMargins(0,UiKit.dp(this,14),0,0);
+        content.addView(about,ap);
+        about.addView(UiKit.title(this,"About",17));
+
+        TextView brand = UiKit.body(
+                this,
+                "Course Manager v3\nDownload • Learn • Manage • Track\n\nCreated by Eng.Ahmed Turkey",
+                14
         );
+        LinearLayout.LayoutParams bp = UiKit.full(this);
+        bp.setMargins(0,UiKit.dp(this,7),0,0);
+        about.addView(brand,bp);
+
+        TextView legal = UiKit.body(this,"Course Manager only accesses content available to the authenticated Coursera account. Coursera is a third-party service and is not affiliated with this app.",11);
+        LinearLayout.LayoutParams lp = UiKit.full(this);
+        lp.setMargins(0,UiKit.dp(this,14),0,0);
+        content.addView(legal,lp);
+    }
+
+    private int countCompleted(List<JSONObject> jobs) {
+        int count = 0;
+        for (JSONObject j : jobs) if ("completed".equals(j.optString("state"))) count++;
+        return count;
+    }
+
+    private String stateLabel(String state) {
+        if ("running".equals(state)) return "Downloading";
+        if ("paused".equals(state)) return "Paused";
+        if ("queued".equals(state)) return "Queued";
+        if ("completed".equals(state)) return "Completed";
+        if ("failed".equals(state)) return "Failed";
+        if ("cancelled".equals(state)) return "Cancelled";
+        if ("pausing".equals(state)) return "Pausing";
+        if ("cancelling".equals(state)) return "Cancelling";
+        return state;
     }
 
     @Override
     protected void onStart() {
         super.onStart();
-
-        IntentFilter filter =
-                new IntentFilter(
-                        DownloadService.ACTION_PROGRESS
-                );
-
+        IntentFilter filter = new IntentFilter(DownloadService.ACTION_PROGRESS);
         if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(
-                    progressReceiver,
-                    filter,
-                    Context.RECEIVER_NOT_EXPORTED
-            );
+            registerReceiver(progressReceiver,filter,Context.RECEIVER_NOT_EXPORTED);
         } else {
-            registerReceiver(
-                    progressReceiver,
-                    filter
-            );
+            registerReceiver(progressReceiver,filter);
         }
-
         receiverRegistered = true;
     }
 
     @Override
     protected void onStop() {
         super.onStop();
-
         if (receiverRegistered) {
             unregisterReceiver(progressReceiver);
             receiverRegistered = false;
@@ -1041,11 +491,6 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-
-        if (prefs != null) {
-            refreshAccountState();
-            refreshDestination();
-            restoreJobState();
-        }
+        showPage(currentPage);
     }
 }
