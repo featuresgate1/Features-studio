@@ -52,7 +52,7 @@ public class DownloadService extends Service {
     private Uri destinationTree;
     private Uri courseTarget;
     private File currentCourseDir;
-    private JSONArray currentVideoUris = new JSONArray();
+    private JSONArray currentFiles = new JSONArray();
     private final Set<String> exported = new HashSet<>();
 
     @Override
@@ -122,7 +122,7 @@ public class DownloadService extends Service {
                 cancelRequested = false;
                 pauseRequested = false;
                 exported.clear();
-                currentVideoUris = new JSONArray();
+                currentFiles = new JSONArray();
 
                 boolean continueQueue = runJob(job);
                 if (!continueQueue) break;
@@ -204,7 +204,7 @@ public class DownloadService extends Service {
                     this,
                     job,
                     slug,
-                    currentVideoUris,
+                    currentFiles,
                     result.optInt("videos"),
                     result.optInt("english_srt"),
                     result.optInt("arabic_srt"),
@@ -283,12 +283,14 @@ public class DownloadService extends Service {
             Uri target = copyRelative(source,currentCourseDir,destinationTree,courseTarget);
             if (target != null) {
                 exported.add(source.getCanonicalPath());
-                if (source.getName().toLowerCase().endsWith(".mp4")) {
-                    JSONObject video = new JSONObject();
-                    video.put("name",source.getName());
-                    video.put("relative_path",relativePath);
-                    video.put("uri",target.toString());
-                    currentVideoUris.put(video);
+                String lower = source.getName().toLowerCase();
+                if (lower.endsWith(".mp4") || lower.endsWith(".srt")) {
+                    JSONObject file = new JSONObject();
+                    file.put("name",source.getName());
+                    file.put("relative_path",relativePath);
+                    file.put("uri",target.toString());
+                    file.put("kind",lower.endsWith(".mp4") ? "video" : "subtitle");
+                    currentFiles.put(file);
                 }
             }
         }
@@ -456,12 +458,14 @@ public class DownloadService extends Service {
                 Uri target = copyFile(child,destinationTree,targetDir);
                 exported.add(canonical);
 
-                if (child.getName().toLowerCase().endsWith(".mp4") && target != null) {
-                    JSONObject video = new JSONObject();
-                    video.put("name",child.getName());
-                    video.put("relative_path",child.getName());
-                    video.put("uri",target.toString());
-                    currentVideoUris.put(video);
+                String lower = child.getName().toLowerCase();
+                if (target != null && (lower.endsWith(".mp4") || lower.endsWith(".srt"))) {
+                    JSONObject file = new JSONObject();
+                    file.put("name",child.getName());
+                    file.put("relative_path",child.getName());
+                    file.put("uri",target.toString());
+                    file.put("kind",lower.endsWith(".mp4") ? "video" : "subtitle");
+                    currentFiles.put(file);
                 }
             }
         }
