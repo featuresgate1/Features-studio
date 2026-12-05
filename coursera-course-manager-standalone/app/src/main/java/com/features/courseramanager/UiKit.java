@@ -11,13 +11,13 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 public final class UiKit {
-    public static final int BG = Color.rgb(245,245,247);
+    public static final int BG = Color.rgb(248,250,255);
     public static final int CARD = Color.WHITE;
-    public static final int TEXT = Color.rgb(29,29,31);
-    public static final int SECONDARY = Color.rgb(110,110,115);
-    public static final int ACCENT = Color.rgb(0,122,255);
-    public static final int BORDER = Color.rgb(224,224,229);
-    public static final int SOFT = Color.rgb(232,232,237);
+    public static final int TEXT = Color.rgb(10,28,70);
+    public static final int SECONDARY = Color.rgb(90,103,128);
+    public static final int ACCENT = Color.rgb(22,112,255);
+    public static final int BORDER = Color.rgb(221,229,244);
+    public static final int SOFT = Color.rgb(232,236,245);
 
     private UiKit() {}
 
