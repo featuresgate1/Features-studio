@@ -650,12 +650,155 @@ def _download_tasks(tasks, reporter):
             raise last_error
 
 
+
+def _subtitle_langs(mode):
+    mode = (mode or "both").lower()
+    if mode == "en":
+        return ["en"]
+    if mode == "ar":
+        return ["ar"]
+    if mode == "none":
+        return []
+    return ["en", "ar"]
+
+
+def scan_course(
+    course_url,
+    cookies_text,
+    work_root,
+):
+    slug = _slug(course_url)
+    if not slug:
+        raise ValueError("Invalid Coursera course URL.")
+
+    work_root = Path(work_root)
+    preview_root = work_root / "preview"
+    preview_root.mkdir(parents=True, exist_ok=True)
+
+    state = work_root / "state"
+    state.mkdir(parents=True, exist_ok=True)
+
+    cookie_file = state / "coursera-cookies.txt"
+    cookie_file.write_text(cookies_text, encoding="utf-8")
+
+    course_dir = preview_root / slug
+    cache = course_dir / ".cache"
+    cache.mkdir(parents=True, exist_ok=True)
+
+    config_logger(str(cache / "preview.log"))
+
+    soc = crawl(
+        str(cookie_file),
+        slug,
+        str(preview_root),
+        False,
+        include_quiz=False,
+    )
+
+    modules = soc.get("modules", []) or []
+    module_rows = []
+
+    # Build one lightweight task list without subtitles to estimate file count/size.
+    estimate_soc = dict(soc)
+    tasks = gather_dl_tasks(
+        str(preview_root),
+        estimate_soc,
+        subtitle_langs=[],
+    )
+
+    session = requests.Session()
+    session.headers["User-Agent"] = "Mozilla/5.0"
+
+    task_sizes = {}
+    total_estimated = 0
+
+    for task in tasks:
+        url = _fix_url(task.get("url"))
+        filename = str(task.get("filename", ""))
+
+        if not url:
+            continue
+
+        size = 0
+        try:
+            r = session.head(
+                url,
+                timeout=(8, 12),
+                allow_redirects=True,
+            )
+            if r.ok:
+                size = int(r.headers.get("content-length") or 0)
+        except Exception:
+            size = 0
+
+        task_sizes[filename] = size
+        total_estimated += size
+
+    for index, module in enumerate(modules):
+        module_name = (
+            module.get("name")
+            or module.get("title")
+            or f"Module {index + 1}"
+        )
+
+        prefix = f"{index + 1:02d}@"
+        module_tasks = []
+
+        for task in tasks:
+            filename = str(task.get("filename", "")).replace("\\", "/")
+            try:
+                rel = str(
+                    Path(filename).relative_to(course_dir)
+                ).replace("\\", "/")
+            except Exception:
+                rel = filename
+
+            first = rel.split("/", 1)[0] if rel else ""
+            if first.startswith(prefix):
+                module_tasks.append(task)
+
+        estimated = sum(
+            task_sizes.get(str(task.get("filename", "")), 0)
+            for task in module_tasks
+        )
+
+        video_count = 0
+        for task in module_tasks:
+            name = str(task.get("filename", "")).lower()
+            if name.endswith(".mp4"):
+                video_count += 1
+
+        module_rows.append({
+            "index": index,
+            "name": module_name,
+            "videos": video_count,
+            "files": len(module_tasks),
+            "estimated_bytes": estimated,
+        })
+
+    title = (
+        soc.get("name")
+        or soc.get("title")
+        or soc.get("course_name")
+        or slug.replace("-", " ").title()
+    )
+
+    return json.dumps({
+        "slug": slug,
+        "title": title,
+        "module_count": len(modules),
+        "modules": module_rows,
+        "estimated_bytes": total_estimated,
+    }, ensure_ascii=False)
+
+
 def run_download(
     course_url,
-    modules,
+    selected_modules_json,
     cookies_text,
     work_root,
     callback,
+    subtitle_mode="both",
     arabic_fallback=True,
     scan_pdfs=True,
 ):
@@ -729,24 +872,28 @@ def run_download(
         "Preparing lessons and files.",
     )
 
-    module_count = int(
-        modules or 0
-    )
+    selected_indexes = []
+    try:
+        parsed = json.loads(selected_modules_json or "[]")
+        selected_indexes = [
+            int(x) for x in parsed
+            if isinstance(x, (int, float)) or str(x).isdigit()
+        ]
+    except Exception:
+        selected_indexes = []
 
-    if module_count > 0:
-        soc["modules"] = (
-            soc
-            .get("modules", [])
-            [:module_count]
-        )
+    if selected_indexes:
+        all_modules = soc.get("modules", []) or []
+        soc["modules"] = [
+            module
+            for index, module in enumerate(all_modules)
+            if index in selected_indexes
+        ]
 
     tasks = gather_dl_tasks(
         str(outdir),
         soc,
-        subtitle_langs=[
-            "en",
-            "ar",
-        ],
+        subtitle_langs=_subtitle_langs(subtitle_mode),
     )
 
     reporter.progress(
@@ -768,7 +915,9 @@ def run_download(
 
     fallback_created = 0
 
-    if bool(arabic_fallback):
+    wants_arabic = (subtitle_mode or "both").lower() in ("both", "ar")
+
+    if bool(arabic_fallback) and wants_arabic:
         fallback_created = (
             _fallback_arabic(
                 course_dir,
