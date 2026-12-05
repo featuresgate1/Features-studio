@@ -1,0 +1,2 @@
+BAQI 5.2 Android debug build requested.
+Build with the BAQI Android workflow. APK requires separate signing from older installations.
