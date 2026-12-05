@@ -79,13 +79,25 @@ public class CourseDetailActivity extends Activity {
         titleLp.setMargins(0,UiKit.dp(this,8),0,0);
         root.addView(title,titleLp);
 
+        LinearLayout badges = new LinearLayout(this);
+        badges.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams badgesLp = UiKit.full(this);
+        badgesLp.setMargins(0,UiKit.dp(this,9),0,UiKit.dp(this,9));
+        root.addView(badges,badgesLp);
+
+        TextView offline = UiKit.pill(this,"OFFLINE",UiKit.SUCCESS,Color.argb(28,34,197,94));
+        badges.addView(offline,new LinearLayout.LayoutParams(-2,-2));
+        TextView storageBadge = UiKit.pill(this,AppStore.formatBytes(course.optLong("bytes",0)),UiKit.ACCENT,Color.argb(24,22,112,255));
+        LinearLayout.LayoutParams sbp = new LinearLayout.LayoutParams(-2,-2);
+        sbp.setMargins(UiKit.dp(this,7),0,0,0);
+        badges.addView(storageBadge,sbp);
+
         TextView meta = UiKit.body(
                 this,
-                course.optInt("video_count",0) + " videos · " +
-                course.optInt("english_count",0) + " EN · " +
-                course.optInt("arabic_count",0) + " AR · " +
-                course.optInt("pdf_count",0) + " PDFs · " +
-                AppStore.formatBytes(course.optLong("bytes",0)),
+                course.optInt("video_count",0) + " lessons  ·  " +
+                course.optInt("english_count",0) + " EN  ·  " +
+                course.optInt("arabic_count",0) + " AR  ·  " +
+                course.optInt("pdf_count",0) + " PDFs",
                 13
         );
         LinearLayout.LayoutParams metaLp = UiKit.full(this);
@@ -189,15 +201,30 @@ public class CourseDetailActivity extends Activity {
             boolean done = getSharedPreferences("course_progress",MODE_PRIVATE)
                     .getBoolean(progressKey(rel) + "_done",false);
 
-            TextView name = UiKit.title(this,(done ? "✓ " : "") + lessonIndex + ". " + cleanName(video.optString("name")),15);
-            card.addView(name);
+            LinearLayout lessonTop = new LinearLayout(this);
+            lessonTop.setOrientation(LinearLayout.HORIZONTAL);
+            lessonTop.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            card.addView(lessonTop,UiKit.full(this));
+
+            TextView indexPill = UiKit.pill(
+                    this,
+                    done ? "✓" : String.valueOf(lessonIndex),
+                    done ? UiKit.SUCCESS : UiKit.ACCENT,
+                    done ? Color.argb(28,34,197,94) : Color.argb(24,22,112,255)
+            );
+            lessonTop.addView(indexPill,new LinearLayout.LayoutParams(UiKit.dp(this,34),UiKit.dp(this,30)));
+
+            TextView name = UiKit.title(this,cleanName(video.optString("name")),15);
+            LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(0,-2,1f);
+            nameLp.setMargins(UiKit.dp(this,10),0,0,0);
+            lessonTop.addView(name,nameLp);
 
             TextView path = UiKit.body(this,rel,11);
             LinearLayout.LayoutParams pathLp = UiKit.full(this);
             pathLp.setMargins(0,UiKit.dp(this,3),0,UiKit.dp(this,8));
             card.addView(path,pathLp);
 
-            Button play = UiKit.secondaryButton(this,done ? "Replay lesson" : "Play lesson");
+            Button play = UiKit.secondaryButton(this,done ? "↻  Replay lesson" : "▶  Play lesson");
             play.setOnClickListener(v -> playVideo(video));
             card.addView(play);
         }
