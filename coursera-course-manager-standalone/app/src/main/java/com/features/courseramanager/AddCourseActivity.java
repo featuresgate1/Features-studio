@@ -39,6 +39,7 @@ public class AddCourseActivity extends Activity {
     private EditText urlInput;
     private Button localButton;
     private Button driveButton;
+    private Button bothButton;
     private Button chooseFolder;
     private TextView destinationState;
     private Button scanButton;
@@ -137,12 +138,15 @@ public class AddCourseActivity extends Activity {
         segLp.setMargins(0,UiKit.dp(this,10),0,0);
         destCard.addView(segment,segLp);
 
-        localButton = UiKit.secondaryButton(this,"On device");
-        driveButton = UiKit.secondaryButton(this,"Google Drive");
+        localButton = UiKit.secondaryButton(this,"Device");
+        driveButton = UiKit.secondaryButton(this,"Drive");
+        bothButton = UiKit.secondaryButton(this,"Both");
         segment.addView(localButton,new LinearLayout.LayoutParams(0,UiKit.dp(this,48),1f));
         segment.addView(driveButton,new LinearLayout.LayoutParams(0,UiKit.dp(this,48),1f));
+        segment.addView(bothButton,new LinearLayout.LayoutParams(0,UiKit.dp(this,48),1f));
         localButton.setOnClickListener(v -> { destinationMode=0; prefs.edit().putInt("destination_mode",0).apply(); refreshDestination(); });
         driveButton.setOnClickListener(v -> { destinationMode=1; prefs.edit().putInt("destination_mode",1).apply(); refreshDestination(); });
+        bothButton.setOnClickListener(v -> { destinationMode=2; prefs.edit().putInt("destination_mode",2).apply(); refreshDestination(); });
 
         destinationState = UiKit.body(this,"",13);
         LinearLayout.LayoutParams dsLp = UiKit.full(this);
@@ -296,9 +300,27 @@ public class AddCourseActivity extends Activity {
             return;
         }
 
-        String destinationUri = prefs.getString(destinationMode==0 ? "local_uri" : "drive_uri","");
-        if (destinationUri == null || destinationUri.isEmpty()) {
-            Toast.makeText(this,"Choose a destination folder first.",Toast.LENGTH_LONG).show();
+        String localUri = prefs.getString("local_uri","");
+        String driveUri = prefs.getString("drive_uri","");
+
+        String destinationUri = destinationMode == 1 ? driveUri : localUri;
+        String secondaryDestinationUri = destinationMode == 2 ? driveUri : "";
+
+        if (destinationMode == 0 && (localUri == null || localUri.isEmpty())) {
+            Toast.makeText(this,"Choose a device folder first.",Toast.LENGTH_LONG).show();
+            chooseFolder();
+            return;
+        }
+
+        if (destinationMode == 1 && (driveUri == null || driveUri.isEmpty())) {
+            Toast.makeText(this,"Choose a Google Drive folder first.",Toast.LENGTH_LONG).show();
+            chooseFolder();
+            return;
+        }
+
+        if (destinationMode == 2 &&
+                ((localUri == null || localUri.isEmpty()) || (driveUri == null || driveUri.isEmpty()))) {
+            Toast.makeText(this,"Choose both a device folder and a Google Drive folder.",Toast.LENGTH_LONG).show();
             chooseFolder();
             return;
         }
@@ -335,6 +357,7 @@ public class AddCourseActivity extends Activity {
                 scanData.optString("title","Coursera course"),
                 urlInput.getText().toString().trim(),
                 destinationUri,
+                secondaryDestinationUri,
                 selected,
                 subtitleMode,
                 fallbackSwitch.isChecked(),
@@ -351,6 +374,21 @@ public class AddCourseActivity extends Activity {
     }
 
     private void chooseFolder() {
+        int request;
+
+        if (destinationMode == 0) {
+            request = PICK_LOCAL;
+        } else if (destinationMode == 1) {
+            request = PICK_DRIVE;
+        } else {
+            String local = prefs.getString("local_uri","");
+            String drive = prefs.getString("drive_uri","");
+
+            if (local == null || local.isEmpty()) request = PICK_LOCAL;
+            else if (drive == null || drive.isEmpty()) request = PICK_DRIVE;
+            else request = PICK_LOCAL;
+        }
+
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         intent.addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION |
@@ -358,7 +396,7 @@ public class AddCourseActivity extends Activity {
                 Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION |
                 Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
         );
-        startActivityForResult(intent,destinationMode==0 ? PICK_LOCAL : PICK_DRIVE);
+        startActivityForResult(intent,request);
     }
 
     @Override
@@ -375,17 +413,42 @@ public class AddCourseActivity extends Activity {
     }
 
     private void refreshDestination() {
-        boolean local = destinationMode==0;
+        boolean local = destinationMode == 0;
+        boolean drive = destinationMode == 1;
+        boolean both = destinationMode == 2;
+
         localButton.setTextColor(local ? Color.WHITE : UiKit.TEXT);
         localButton.setBackground(UiKit.rounded(this,local ? UiKit.ACCENT : Color.TRANSPARENT,12));
-        driveButton.setTextColor(local ? UiKit.TEXT : Color.WHITE);
-        driveButton.setBackground(UiKit.rounded(this,local ? Color.TRANSPARENT : UiKit.ACCENT,12));
 
-        String uri = prefs.getString(local ? "local_uri" : "drive_uri","");
-        destinationState.setText(uri==null || uri.isEmpty()
-                ? (local ? "No device folder selected." : "No Google Drive folder selected.")
-                : (local ? "✓ Device folder ready" : "✓ Google Drive folder ready"));
-        chooseFolder.setText(uri==null || uri.isEmpty() ? "Choose folder" : "Change folder");
+        driveButton.setTextColor(drive ? Color.WHITE : UiKit.TEXT);
+        driveButton.setBackground(UiKit.rounded(this,drive ? UiKit.ACCENT : Color.TRANSPARENT,12));
+
+        bothButton.setTextColor(both ? Color.WHITE : UiKit.TEXT);
+        bothButton.setBackground(UiKit.rounded(this,both ? UiKit.ACCENT : Color.TRANSPARENT,12));
+
+        String localUri = prefs.getString("local_uri","");
+        String driveUri = prefs.getString("drive_uri","");
+
+        boolean hasLocal = localUri != null && !localUri.isEmpty();
+        boolean hasDrive = driveUri != null && !driveUri.isEmpty();
+
+        if (local) {
+            destinationState.setText(hasLocal ? "✓ Device folder ready" : "No device folder selected.");
+        } else if (drive) {
+            destinationState.setText(hasDrive ? "✓ Google Drive folder ready" : "No Google Drive folder selected.");
+        } else {
+            destinationState.setText(
+                    (hasLocal ? "✓ Device" : "○ Device") +
+                    "   ·   " +
+                    (hasDrive ? "✓ Google Drive" : "○ Google Drive")
+            );
+        }
+
+        chooseFolder.setText(
+                (local && hasLocal) || (drive && hasDrive) || (both && hasLocal && hasDrive)
+                        ? "Change folder"
+                        : "Choose folder"
+        );
     }
 
     private String safeMessage(Exception e) {
