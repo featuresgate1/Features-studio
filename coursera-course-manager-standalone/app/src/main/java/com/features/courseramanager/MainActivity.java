@@ -31,7 +31,7 @@ public class MainActivity extends Activity {
     private Button downloadsTab;
     private Button settingsTab;
     private boolean receiverRegistered = false;
-    private int currentPage = 0;
+    private int currentPage = 0; // v3.1 premium UI build trigger
 
     private final BroadcastReceiver progressReceiver = new BroadcastReceiver() {
         @Override
