@@ -6,7 +6,7 @@
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
     <receiver android:name=".QuickReceiver" android:exported="false" />
-    <service android:name=".SessionService" android:exported="false" android:foregroundServiceType="specialUse"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-initiated shared-device usage timer with visible notification and screen-off checkpointing"/></service>
+    <service android:name=".SessionService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="specialUse"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-initiated shared-device usage timer with visible notification and screen-off checkpointing"/></service>
     <receiver android:name=".BaqiWidget" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/baqi_widget_info"/></receiver>
   </application>
 </manifest>
