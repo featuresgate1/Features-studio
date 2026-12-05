@@ -205,6 +205,20 @@ public final class AppStore {
         return null;
     }
 
+    public static synchronized void removeLibraryCourse(Context c,String jobId) {
+        JSONArray old = readArray(c,LIBRARY);
+        JSONArray fresh = new JSONArray();
+
+        for (int i=0;i<old.length();i++) {
+            JSONObject o = old.optJSONObject(i);
+            if (o != null && !jobId.equals(o.optString("job_id"))) {
+                fresh.put(o);
+            }
+        }
+
+        writeArray(c,LIBRARY,fresh);
+    }
+
     public static String formatBytes(long bytes) {
         if (bytes <= 0) return "Size unknown";
         double mb = bytes / 1048576.0;
