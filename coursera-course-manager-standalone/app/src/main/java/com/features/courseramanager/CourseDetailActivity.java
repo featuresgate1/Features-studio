@@ -38,7 +38,7 @@ public class CourseDetailActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle state) {
-        super.onCreate(state);
+        super.onCreate(state);\n        UiKit.applyTheme(this);
         jobId = getIntent().getStringExtra(EXTRA_JOB_ID);
         course = AppStore.libraryCourse(this,jobId);
 
