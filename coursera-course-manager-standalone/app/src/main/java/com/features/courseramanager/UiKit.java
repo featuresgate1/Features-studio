@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.GradientDrawable.Orientation;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -18,6 +19,8 @@ public final class UiKit {
     public static int ACCENT = Color.rgb(22,112,255);
     public static int BORDER = Color.rgb(221,229,244);
     public static int SOFT = Color.rgb(232,236,245);
+    public static int ACCENT_2 = Color.rgb(86,94,255);
+    public static int SUCCESS = Color.rgb(34,197,94);
 
     private UiKit() {}
 
@@ -33,6 +36,8 @@ public final class UiKit {
             ACCENT = Color.rgb(72,140,255);
             BORDER = Color.rgb(48,59,82);
             SOFT = Color.rgb(34,43,64);
+            ACCENT_2 = Color.rgb(120,111,255);
+            SUCCESS = Color.rgb(74,222,128);
         } else {
             BG = Color.rgb(248,250,255);
             CARD = Color.WHITE;
@@ -41,6 +46,8 @@ public final class UiKit {
             ACCENT = Color.rgb(22,112,255);
             BORDER = Color.rgb(221,229,244);
             SOFT = Color.rgb(232,236,245);
+            ACCENT_2 = Color.rgb(86,94,255);
+            SUCCESS = Color.rgb(34,197,94);
         }
     }
 
@@ -64,6 +71,24 @@ public final class UiKit {
         GradientDrawable g = rounded(c,color,radius);
         g.setStroke(dp(c,1),strokeColor);
         return g;
+    }
+
+    public static GradientDrawable gradient(Context c,int start,int end,int radius) {
+        GradientDrawable g = new GradientDrawable(Orientation.TL_BR,new int[]{start,end});
+        g.setCornerRadius(dp(c,radius));
+        return g;
+    }
+
+    public static TextView pill(Context c,String text,int textColor,int bgColor) {
+        TextView v = new TextView(c);
+        v.setText(text);
+        v.setTextColor(textColor);
+        v.setTextSize(11);
+        v.setTypeface(Typeface.create("sans",Typeface.BOLD));
+        v.setGravity(Gravity.CENTER);
+        v.setPadding(dp(c,10),dp(c,6),dp(c,10),dp(c,6));
+        v.setBackground(rounded(c,bgColor,999));
+        return v;
     }
 
     public static TextView title(Context c,String text,float size) {
@@ -115,7 +140,7 @@ public final class UiKit {
         l.setOrientation(LinearLayout.VERTICAL);
         l.setPadding(dp(c,18),dp(c,18),dp(c,18),dp(c,18));
         l.setBackground(rounded(c,CARD,22));
-        l.setElevation(dp(c,1));
+        l.setElevation(dp(c,3));
         return l;
     }
 
