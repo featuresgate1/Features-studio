@@ -218,7 +218,7 @@ public class AddCourseActivity extends Activity {
             return;
         }
 
-        String cookies = prefs.getString(LoginActivity.COOKIE_KEY,"");
+        String cookies = SecureSession.load(this);
         if (cookies == null || !cookies.contains("\tCAUTH\t")) {
             Toast.makeText(this,"Connect your Coursera account first.",Toast.LENGTH_LONG).show();
             startActivity(new Intent(this,LoginActivity.class));
