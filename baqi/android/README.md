@@ -1,0 +1,3 @@
+# BAQI 5.2 Android
+Native Android wrapper, notifications with inline balance input, session timer, screen-off checkpointing, reminders, and widget. The bundled HTML UI and launcher image are generated from ../index.html by the repository's BAQI workflow.
+Build using JDK 17, Android SDK 35, AGP 8.7.3 and Gradle 8.9. GitHub Actions builds a debug APK. This uses a different signing key from earlier APKs; back up existing data before migration. Native device testing is still required. The timer records active screen-on sessions, not measured network usage. PIN is a local interface guard, not encryption.
