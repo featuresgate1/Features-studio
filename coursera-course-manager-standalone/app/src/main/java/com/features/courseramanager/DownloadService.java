@@ -141,6 +141,7 @@ public class DownloadService extends Service {
         String id = job.optString("id");
         String url = job.optString("course_url");
         String destination = job.optString("destination_uri");
+        String secondaryDestination = job.optString("secondary_destination_uri","");
         JSONArray selectedModules = job.optJSONArray("selected_modules");
         String subtitleMode = job.optString("subtitle_mode","both");
         boolean fallbackArabic = job.optBoolean("fallback_arabic",true);
@@ -192,6 +193,22 @@ public class DownloadService extends Service {
             updateProgress(97,"Finalizing…","Saving remaining course files.");
             syncDirectory(currentCourseDir,courseTarget);
             checkCancelled();
+
+            if (secondaryDestination != null &&
+                    !secondaryDestination.isEmpty() &&
+                    !secondaryDestination.equals(destination)) {
+                updateProgress(98,"Copying to second destination…","Creating your additional Drive/device copy.");
+
+                Uri secondaryTree = Uri.parse(secondaryDestination);
+                Uri secondaryRoot = rootDocumentUri(secondaryTree);
+                Uri secondaryManager = ensureDirectory(secondaryTree,secondaryRoot,"Course Manager");
+
+                String finalSlug = result.getString("slug");
+                Uri secondaryCourse = ensureDirectory(secondaryTree,secondaryManager,finalSlug);
+
+                syncDirectoryToTree(currentCourseDir,secondaryTree,secondaryCourse);
+                checkCancelled();
+            }
 
             long bytes = folderBytes(currentCourseDir);
             String summary =
@@ -467,6 +484,42 @@ public class DownloadService extends Service {
                     file.put("kind",lower.endsWith(".mp4") ? "video" : "subtitle");
                     currentFiles.put(file);
                 }
+            }
+        }
+    }
+
+    private void syncDirectoryToTree(
+            File source,
+            Uri treeUri,
+            Uri targetDir
+    ) throws Exception {
+        if (source == null || !source.exists()) return;
+
+        File[] children = source.listFiles();
+        if (children == null) return;
+
+        for (File child : children) {
+            checkCancelled();
+
+            if (".cache".equals(child.getName())) continue;
+
+            if (child.isDirectory()) {
+                Uri next = ensureDirectory(
+                        treeUri,
+                        targetDir,
+                        child.getName()
+                );
+                syncDirectoryToTree(
+                        child,
+                        treeUri,
+                        next
+                );
+            } else {
+                copyFile(
+                        child,
+                        treeUri,
+                        targetDir
+                );
             }
         }
     }
