@@ -58,7 +58,7 @@ public class AddCourseActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle state) {
-        super.onCreate(state);
+        super.onCreate(state);\n        UiKit.applyTheme(this);
         prefs = getSharedPreferences(LoginActivity.PREFS, MODE_PRIVATE);
 
         getWindow().setStatusBarColor(UiKit.BG);
