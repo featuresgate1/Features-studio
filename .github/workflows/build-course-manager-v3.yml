@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - coursera-course-manager-v3
+      - coursera-course-manager-v3.1-ui
     paths:
       - 'coursera-course-manager-standalone/**'
       - '.github/workflows/build-course-manager-v3.yml'

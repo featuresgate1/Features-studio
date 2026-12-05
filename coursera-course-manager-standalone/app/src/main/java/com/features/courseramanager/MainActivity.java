@@ -31,7 +31,7 @@ public class MainActivity extends Activity {
     private Button downloadsTab;
     private Button settingsTab;
     private boolean receiverRegistered = false;
-    private int currentPage = 0;
+    private int currentPage = 0; // v3.1 premium UI build
 
     private final BroadcastReceiver progressReceiver = new BroadcastReceiver() {
         @Override
@@ -77,13 +77,14 @@ public class MainActivity extends Activity {
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
         nav.setGravity(Gravity.CENTER);
-        nav.setPadding(UiKit.dp(this,8),UiKit.dp(this,6),UiKit.dp(this,8),UiKit.dp(this,8));
-        nav.setBackground(UiKit.roundedStroke(this,Color.WHITE,22,UiKit.BORDER));
+        nav.setPadding(UiKit.dp(this,8),UiKit.dp(this,7),UiKit.dp(this,8),UiKit.dp(this,9));
+        nav.setBackground(UiKit.roundedStroke(this,UiKit.CARD,24,UiKit.BORDER));
+        nav.setElevation(UiKit.dp(this,10));
 
-        homeTab = navButton("Home");
-        libraryTab = navButton("Library");
-        downloadsTab = navButton("Downloads");
-        settingsTab = navButton("Settings");
+        homeTab = navButton("⌂\nHome");
+        libraryTab = navButton("▣\nLibrary");
+        downloadsTab = navButton("↓\nDownloads");
+        settingsTab = navButton("⚙\nSettings");
 
         nav.addView(homeTab,new LinearLayout.LayoutParams(0,UiKit.dp(this,56),1f));
         nav.addView(libraryTab,new LinearLayout.LayoutParams(0,UiKit.dp(this,56),1f));
@@ -104,6 +105,8 @@ public class MainActivity extends Activity {
         b.setText(text);
         b.setAllCaps(false);
         b.setTextSize(11);
+        b.setGravity(Gravity.CENTER);
+        b.setLineSpacing(0,0.9f);
         b.setBackgroundColor(Color.TRANSPARENT);
         return b;
     }
@@ -137,13 +140,19 @@ public class MainActivity extends Activity {
 
     private void renderHome() {
         content.removeAllViews();
-        renderHeader(
-                "COURSE MANAGER",
-                "Your learning, offline.",
-                "Download, organize, watch and continue your courses from one place."
-        );
+
+        TextView eyebrow = UiKit.body(this,"COURSE MANAGER  •  OFFLINE LEARNING",11);
+        eyebrow.setLetterSpacing(0.12f);
+        content.addView(eyebrow);
+
+        TextView title = UiKit.title(this,"Keep learning.\nAnywhere.",34);
+        LinearLayout.LayoutParams titleLp = UiKit.full(this);
+        titleLp.setMargins(0,UiKit.dp(this,5),0,UiKit.dp(this,15));
+        content.addView(title,titleLp);
 
         List<JSONObject> jobs = AppStore.jobs(this);
+        List<JSONObject> library = AppStore.library(this);
+
         JSONObject active = null;
         for (JSONObject job : jobs) {
             String state = job.optString("state");
@@ -153,64 +162,126 @@ public class MainActivity extends Activity {
             }
         }
 
-        if (active != null) {
-            content.addView(downloadCard(active,true));
-        } else {
-            LinearLayout welcome = UiKit.card(this);
-            welcome.addView(UiKit.title(this,"Ready for your next course?",18));
-            TextView hint = UiKit.body(this,"Paste a Coursera link, choose modules and destination, then let Course Manager handle the rest.",13);
-            LinearLayout.LayoutParams hp = UiKit.full(this);
-            hp.setMargins(0,UiKit.dp(this,5),0,UiKit.dp(this,12));
-            welcome.addView(hint,hp);
+        JSONObject continueCourse = library.isEmpty() ? null : library.get(0);
 
-            Button add = UiKit.primaryButton(this,"＋  Add course");
-            add.setOnClickListener(v -> startActivity(new Intent(this,AddCourseActivity.class)));
-            welcome.addView(add);
-            content.addView(welcome);
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setPadding(UiKit.dp(this,22),UiKit.dp(this,22),UiKit.dp(this,22),UiKit.dp(this,22));
+        hero.setBackground(UiKit.gradient(this,UiKit.ACCENT,UiKit.ACCENT_2,28));
+        hero.setElevation(UiKit.dp(this,5));
+        content.addView(hero,UiKit.full(this));
+
+        TextView heroPill = UiKit.pill(
+                this,
+                continueCourse != null ? "CONTINUE LEARNING" : "READY WHEN YOU ARE",
+                Color.WHITE,
+                Color.argb(48,255,255,255)
+        );
+        hero.addView(heroPill,new LinearLayout.LayoutParams(-2,-2));
+
+        String heroTitle = continueCourse != null
+                ? continueCourse.optString("title","Your course")
+                : "Build your offline library";
+        TextView ht = UiKit.title(this,heroTitle,22);
+        ht.setTextColor(Color.WHITE);
+        LinearLayout.LayoutParams htp = UiKit.full(this);
+        htp.setMargins(0,UiKit.dp(this,14),0,0);
+        hero.addView(ht,htp);
+
+        TextView hs = UiKit.body(
+                this,
+                continueCourse != null
+                        ? continueCourse.optInt("video_count",0) + " lessons available offline"
+                        : "Add a Coursera course, choose exactly what you need, and keep learning without depending on a connection.",
+                13
+        );
+        hs.setTextColor(Color.argb(220,255,255,255));
+        LinearLayout.LayoutParams hsp = UiKit.full(this);
+        hsp.setMargins(0,UiKit.dp(this,7),0,UiKit.dp(this,16));
+        hero.addView(hs,hsp);
+
+        Button heroAction = new Button(this);
+        heroAction.setAllCaps(false);
+        heroAction.setText(continueCourse != null ? "Continue course  →" : "Add your first course  →");
+        heroAction.setTextColor(UiKit.ACCENT);
+        heroAction.setTextSize(15);
+        heroAction.setBackground(UiKit.rounded(this,Color.WHITE,16));
+        heroAction.setMinHeight(UiKit.dp(this,50));
+        hero.addView(heroAction,UiKit.full(this));
+        heroAction.setOnClickListener(v -> {
+            if (continueCourse != null) {
+                Intent i = new Intent(this,CourseDetailActivity.class);
+                i.putExtra(CourseDetailActivity.EXTRA_JOB_ID,continueCourse.optString("job_id"));
+                startActivity(i);
+            } else {
+                startActivity(new Intent(this,AddCourseActivity.class));
+            }
+        });
+
+        if (active != null) {
+            TextView section = UiKit.title(this,"Active download",19);
+            LinearLayout.LayoutParams secLp = UiKit.full(this);
+            secLp.setMargins(0,UiKit.dp(this,22),0,UiKit.dp(this,9));
+            content.addView(section,secLp);
+            content.addView(downloadCard(active,true));
         }
 
-        List<JSONObject> library = AppStore.library(this);
-        long totalBytes = 0;
-        for (JSONObject c : library) totalBytes += c.optLong("bytes",0);
-
-        LinearLayout stats = UiKit.card(this);
-        LinearLayout.LayoutParams sp = UiKit.full(this);
-        sp.setMargins(0,UiKit.dp(this,14),0,0);
-        content.addView(stats,sp);
-
-        stats.addView(UiKit.title(this,"Library overview",18));
-        TextView statText = UiKit.body(
-                this,
-                library.size() + " courses  ·  " +
-                AppStore.formatBytes(totalBytes) + " managed  ·  " +
-                countCompleted(jobs) + " completed downloads",
-                14
-        );
-        LinearLayout.LayoutParams stp = UiKit.full(this);
-        stp.setMargins(0,UiKit.dp(this,6),0,0);
-        stats.addView(statText,stp);
+        TextView quickTitle = UiKit.title(this,"Quick actions",19);
+        LinearLayout.LayoutParams qt = UiKit.full(this);
+        qt.setMargins(0,UiKit.dp(this,22),0,UiKit.dp(this,9));
+        content.addView(quickTitle,qt);
 
         LinearLayout quick = new LinearLayout(this);
         quick.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams qp = UiKit.full(this);
-        qp.setMargins(0,UiKit.dp(this,14),0,0);
-        content.addView(quick,qp);
+        content.addView(quick,UiKit.full(this));
 
-        Button add = UiKit.secondaryButton(this,"Add course");
-        Button openDownloads = UiKit.secondaryButton(this,"Downloads");
-        quick.addView(add,new LinearLayout.LayoutParams(0,UiKit.dp(this,50),1f));
-        LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(0,UiKit.dp(this,50),1f);
-        dlLp.setMargins(UiKit.dp(this,8),0,0,0);
+        Button add = UiKit.secondaryButton(this,"＋  Add course");
+        Button openDownloads = UiKit.secondaryButton(this,"↓  Downloads");
+        quick.addView(add,new LinearLayout.LayoutParams(0,UiKit.dp(this,54),1f));
+        LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(0,UiKit.dp(this,54),1f);
+        dlLp.setMargins(UiKit.dp(this,9),0,0,0);
         quick.addView(openDownloads,dlLp);
-
         add.setOnClickListener(v -> startActivity(new Intent(this,AddCourseActivity.class)));
         openDownloads.setOnClickListener(v -> showPage(2));
 
-        TextView credit = UiKit.body(this,"Created by Eng.Ahmed Turkey",12);
+        long totalBytes = 0;
+        for (JSONObject course : library) totalBytes += course.optLong("bytes",0);
+
+        TextView overviewTitle = UiKit.title(this,"At a glance",19);
+        LinearLayout.LayoutParams ot = UiKit.full(this);
+        ot.setMargins(0,UiKit.dp(this,22),0,UiKit.dp(this,9));
+        content.addView(overviewTitle,ot);
+
+        LinearLayout stats = new LinearLayout(this);
+        stats.setOrientation(LinearLayout.HORIZONTAL);
+        content.addView(stats,UiKit.full(this));
+
+        stats.addView(metricCard(String.valueOf(library.size()),"Courses"),new LinearLayout.LayoutParams(0,UiKit.dp(this,105),1f));
+        LinearLayout.LayoutParams m2 = new LinearLayout.LayoutParams(0,UiKit.dp(this,105),1f);
+        m2.setMargins(UiKit.dp(this,8),0,0,0);
+        stats.addView(metricCard(String.valueOf(countCompleted(jobs)),"Completed"),m2);
+        LinearLayout.LayoutParams m3 = new LinearLayout.LayoutParams(0,UiKit.dp(this,105),1f);
+        m3.setMargins(UiKit.dp(this,8),0,0,0);
+        stats.addView(metricCard(AppStore.formatBytes(totalBytes),"Storage"),m3);
+
+        TextView credit = UiKit.body(this,"Created by Eng.Ahmed Turkey",11);
         credit.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams cp = UiKit.full(this);
-        cp.setMargins(0,UiKit.dp(this,24),0,0);
+        cp.setMargins(0,UiKit.dp(this,26),0,0);
         content.addView(credit,cp);
+    }
+
+    private LinearLayout metricCard(String value,String label) {
+        LinearLayout card = UiKit.card(this);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(UiKit.dp(this,14),UiKit.dp(this,14),UiKit.dp(this,14),UiKit.dp(this,14));
+        TextView number = UiKit.title(this,value,18);
+        card.addView(number);
+        TextView caption = UiKit.body(this,label,11);
+        LinearLayout.LayoutParams lp = UiKit.full(this);
+        lp.setMargins(0,UiKit.dp(this,4),0,0);
+        card.addView(caption,lp);
+        return card;
     }
 
     private void renderLibrary() {
@@ -238,19 +309,40 @@ public class MainActivity extends Activity {
             cp.setMargins(0,UiKit.dp(this,12),0,0);
             content.addView(card,cp);
 
-            card.addView(UiKit.title(this,course.optString("title","Course"),17));
+            LinearLayout top = new LinearLayout(this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            card.addView(top,UiKit.full(this));
+
+            TextView badge = UiKit.pill(this,"OFFLINE",UiKit.SUCCESS,Color.argb(28,34,197,94));
+            top.addView(badge,new LinearLayout.LayoutParams(-2,-2));
+
+            TextView sizePill = UiKit.pill(
+                    this,
+                    AppStore.formatBytes(course.optLong("bytes",0)),
+                    UiKit.ACCENT,
+                    Color.argb(24,22,112,255)
+            );
+            LinearLayout.LayoutParams sizeLp = new LinearLayout.LayoutParams(-2,-2);
+            sizeLp.setMargins(UiKit.dp(this,7),0,0,0);
+            top.addView(sizePill,sizeLp);
+
+            TextView courseTitle = UiKit.title(this,course.optString("title","Course"),19);
+            LinearLayout.LayoutParams ctlp = UiKit.full(this);
+            ctlp.setMargins(0,UiKit.dp(this,12),0,0);
+            card.addView(courseTitle,ctlp);
+
             TextView meta = UiKit.body(
                     this,
-                    course.optInt("video_count",0) + " lessons · " +
-                    AppStore.formatBytes(course.optLong("bytes",0)) + " · " +
-                    course.optInt("arabic_count",0) + " AR subtitles",
+                    course.optInt("video_count",0) + " lessons  ·  " +
+                    course.optInt("arabic_count",0) + " Arabic subtitles",
                     12
             );
             LinearLayout.LayoutParams mp = UiKit.full(this);
             mp.setMargins(0,UiKit.dp(this,4),0,UiKit.dp(this,9));
             card.addView(meta,mp);
 
-            Button open = UiKit.secondaryButton(this,"Open course");
+            Button open = UiKit.primaryButton(this,"Continue learning  →");
             open.setOnClickListener(v -> {
                 Intent i = new Intent(this,CourseDetailActivity.class);
                 i.putExtra(CourseDetailActivity.EXTRA_JOB_ID,course.optString("job_id"));
@@ -291,10 +383,30 @@ public class MainActivity extends Activity {
         String state = job.optString("state","queued");
         int percent = job.optInt("progress",0);
 
-        TextView title = UiKit.title(this,job.optString("title","Course"),17);
-        card.addView(title);
+        LinearLayout cardTop = new LinearLayout(this);
+        cardTop.setOrientation(LinearLayout.HORIZONTAL);
+        cardTop.setGravity(Gravity.CENTER_VERTICAL);
+        card.addView(cardTop,UiKit.full(this));
 
-        TextView status = UiKit.body(this,stateLabel(state) + " · " + percent + "%",13);
+        TextView statePill = UiKit.pill(
+                this,
+                stateLabel(state).toUpperCase(),
+                "completed".equals(state) ? UiKit.SUCCESS : UiKit.ACCENT,
+                "completed".equals(state) ? Color.argb(28,34,197,94) : Color.argb(24,22,112,255)
+        );
+        cardTop.addView(statePill,new LinearLayout.LayoutParams(-2,-2));
+
+        TextView percentPill = UiKit.pill(this,percent + "%",UiKit.TEXT,UiKit.SOFT);
+        LinearLayout.LayoutParams pplp = new LinearLayout.LayoutParams(-2,-2);
+        pplp.setMargins(UiKit.dp(this,7),0,0,0);
+        cardTop.addView(percentPill,pplp);
+
+        TextView title = UiKit.title(this,job.optString("title","Course"),18);
+        LinearLayout.LayoutParams titleCardLp = UiKit.full(this);
+        titleCardLp.setMargins(0,UiKit.dp(this,11),0,0);
+        card.addView(title,titleCardLp);
+
+        TextView status = UiKit.body(this,stateLabel(state) + " · " + percent + "%",12);
         LinearLayout.LayoutParams slp = UiKit.full(this);
         slp.setMargins(0,UiKit.dp(this,4),0,UiKit.dp(this,8));
         card.addView(status,slp);
