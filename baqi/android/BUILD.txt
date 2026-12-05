@@ -4,3 +4,5 @@ Build with the BAQI Android workflow. APK requires separate signing from older i
 Retry build using the runner's existing Android SDK.
 
 Build using explicit SDK packages.
+
+Build V5.4 continuous elapsed timer.
