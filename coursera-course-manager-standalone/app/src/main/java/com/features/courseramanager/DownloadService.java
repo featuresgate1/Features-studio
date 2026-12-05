@@ -148,8 +148,7 @@ public class DownloadService extends Service {
         boolean scanPdfs = job.optBoolean("scan_pdfs",true);
 
         try {
-            String cookies = getSharedPreferences(LoginActivity.PREFS,MODE_PRIVATE)
-                    .getString(LoginActivity.COOKIE_KEY,"");
+            String cookies = SecureSession.load(this);
             if (cookies == null || !cookies.contains("\tCAUTH\t")) {
                 throw new IllegalStateException("Coursera session expired. Reconnect your account and Resume.");
             }
