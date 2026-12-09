@@ -6,3 +6,5 @@ Retry build using the runner's existing Android SDK.
 Build using explicit SDK packages.
 
 Build V5.4 continuous elapsed timer.
+
+Build consumption-only classic with optional reminders.
