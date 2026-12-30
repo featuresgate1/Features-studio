@@ -16,6 +16,6 @@ cp build/base.apk build/unsigned.apk
 if [ ! -f build/debug.keystore ]; then
  keytool -genkeypair -keystore build/debug.keystore -storepass android -keypass android -alias game -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Gungi Tactics Test" -noprompt
 fi
-"$BUILD_TOOLS/apksigner" sign --ks build/debug.keystore --ks-pass pass:android --key-pass pass:android --out build/Gungi-Tactics-v0.1.1.apk build/aligned.apk
-"$BUILD_TOOLS/apksigner" verify --verbose build/Gungi-Tactics-v0.1.1.apk
-"$BUILD_TOOLS/aapt2" dump badging build/Gungi-Tactics-v0.1.1.apk
+"$BUILD_TOOLS/apksigner" sign --ks build/debug.keystore --ks-pass pass:android --key-pass pass:android --out build/Gungi-Tactics-v0.2.0.apk build/aligned.apk
+"$BUILD_TOOLS/apksigner" verify --verbose build/Gungi-Tactics-v0.2.0.apk
+"$BUILD_TOOLS/aapt2" dump badging build/Gungi-Tactics-v0.2.0.apk
