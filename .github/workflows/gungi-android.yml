@@ -1,0 +1,35 @@
+name: Gungi Tactics Android APK
+on:
+  push:
+    branches: [gungi-tactics]
+    paths:
+      - 'gungi-tactics/**'
+      - '.github/workflows/gungi-android.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gungi-tactics
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test rules engine
+        run: node test-engine.js
+      - name: Build Android
+        run: |
+          sdkmanager "platforms;android-33" "build-tools;33.0.2"
+          curl --fail --location -o /tmp/ecj.jar https://repo.maven.apache.org/maven2/org/eclipse/jdt/ecj/3.38.0/ecj-3.38.0.jar
+          ANDROID_JAR="$ANDROID_HOME/platforms/android-33/android.jar" BUILD_TOOLS="$ANDROID_HOME/build-tools/33.0.2" ECJ_JAR=/tmp/ecj.jar bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Gungi-Tactics-APK
+          path: gungi-tactics/build/Gungi-Tactics-v0.1.1.apk
